@@ -1,177 +1,305 @@
 import { auth } from "./firebase-config.js";
 import { onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 
-const page = document.body.dataset.page;
+const pageName = document.body.dataset.page;
 const protectedPages = ["dashboard", "explore", "requests", "profile"];
-
 const API_BASE_URL = "/api";
+
 let currentUser = null;
 let students = [];
-let loadingStudentsPromise = null;
 
-// Make Firestore user data easy to use in the browser.
+// Make Firestore user data easy to use on every page.
 function normalizeUser(userData) {
+  let skillsOffered = [];
+  let skillsWanted = [];
+
+  if (Array.isArray(userData.skillsOffered)) {
+    skillsOffered = userData.skillsOffered;
+  }
+
+  if (Array.isArray(userData.skillsWanted)) {
+    skillsWanted = userData.skillsWanted;
+  }
+
   return {
     ...userData,
     id: userData.uid,
-    skillsOffered: Array.isArray(userData.skillsOffered) ? userData.skillsOffered : [],
-    skillsWanted: Array.isArray(userData.skillsWanted) ? userData.skillsWanted : []
+    skillsOffered: skillsOffered,
+    skillsWanted: skillsWanted
   };
 }
 
-// Send an API request with the logged-in user's Firebase ID token.
+// Send an API request and include the logged-in student's Firebase token.
 async function apiFetch(endpoint, options = {}) {
-  if (!auth.currentUser) throw new Error("You must be signed in to access the API.");
+  if (!auth.currentUser) {
+    throw new Error("You must be signed in to access the API.");
+  }
 
   const token = await auth.currentUser.getIdToken();
   const headers = {
-    ...(options.body ? { "Content-Type": "application/json" } : {}),
-    ...options.headers,
     Authorization: `Bearer ${token}`
   };
 
-  const response = await fetch(`${API_BASE_URL}${endpoint}`, { ...options, headers });
+  if (options.body) {
+    headers["Content-Type"] = "application/json";
+  }
+
+  if (options.headers) {
+    for (const headerName in options.headers) {
+      headers[headerName] = options.headers[headerName];
+    }
+  }
+
+  const response = await fetch(API_BASE_URL + endpoint, {
+    ...options,
+    headers: headers
+  });
+
   const responseText = await response.text();
-  const result = responseText ? JSON.parse(responseText) : null;
+  let result = null;
+
+  if (responseText) {
+    result = JSON.parse(responseText);
+  }
 
   if (!response.ok) {
-    throw new Error(result?.error || `API request failed with status ${response.status}.`);
+    if (result && result.error) {
+      throw new Error(result.error);
+    }
+
+    throw new Error(`API request failed with status ${response.status}.`);
   }
 
   return result;
 }
 
-// Convert special characters so student names cannot break the HTML.
+// Convert special characters before inserting text into generated HTML.
 function escapeHTML(value) {
-  return String(value || "").replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;"
-  }[character]));
+  const text = String(value || "");
+  const result = text.replace(/[&<>"']/g, function replaceCharacter(character) {
+    if (character === "&") return "&amp;";
+    if (character === "<") return "&lt;";
+    if (character === ">") return "&gt;";
+    if (character === '"') return "&quot;";
+    if (character === "'") return "&#39;";
+    return character;
+  });
+
+  return result;
 }
 
-// Create initials such as "JM" for Jamie Morgan.
+// Create initials for an avatar, for example Jamie Morgan becomes JM.
 function getInitials(name) {
-  const nameParts = String(name || "?").trim().split(/\s+/).slice(0, 2);
-  const initials = nameParts
-    .map((part) => part[0] || "")
-    .join("")
-    .toUpperCase();
+  const safeName = String(name || "?").trim();
+  if (!safeName) {
+    return "?";
+  }
 
-  return initials || "?";
+  const nameParts = safeName.split(/\s+/);
+  const usedParts = nameParts.slice(0, 2);
+  let initials = "";
+
+  for (const namePart of usedParts) {
+    if (namePart) {
+      initials = initials + namePart[0];
+    }
+  }
+
+  if (!initials) {
+    return "?";
+  }
+
+  return initials.toUpperCase();
 }
 
-// Create the same avatar design used throughout the website.
+// Create the avatar HTML used by the header and profile sections.
 function createAvatar(person, extraClass = "") {
-  const safeColor = escapeHTML(person.color || "lilac");
-  const safeInitials = escapeHTML(person.avatar || getInitials(person.name));
+  const color = escapeHTML(person.color || "lilac");
+  const initials = person.avatar || getInitials(person.name);
+  const safeInitials = escapeHTML(initials);
 
-  return `<span class="avatar avatar-${safeColor} ${extraClass}">${safeInitials}</span>`;
+  return `<span class="avatar avatar-${color} ${extraClass}">${safeInitials}</span>`;
 }
 
-// Convert a comma-separated input into a small list of skills.
+// Convert a comma-separated text box into a list of skills.
 function getSkillsFromText(value) {
-  return String(value || "")
-    .split(",")
-    .map((skill) => skill.trim())
-    .filter((skill) => skill)
-    .slice(0, 12);
-}
+  const text = String(value || "");
+  const parts = text.split(",");
+  const skills = [];
 
-window.SkillSwap = {
-  categories: ["All skills", "Programming", "Web Development", "Database", "Designing", "Other"],
-  currentUser: () => currentUser,
-  students: () => students,
-  setStudents(value) {
-    students = value;
-  },
-  apiFetch,
+  for (const part of parts) {
+    const skill = part.trim();
 
-  // Load the student list once and reuse the same result until the page changes.
-  async loadUsers() {
-    if (!loadingStudentsPromise) {
-      loadingStudentsPromise = apiFetch("/users")
-        .then((users) => {
-          students = users.map(normalizeUser);
-          return students;
-        })
-        .catch((error) => {
-          loadingStudentsPromise = null;
-          throw error;
-        });
+    if (skill) {
+      skills.push(skill);
     }
 
-    return loadingStudentsPromise;
+    if (skills.length === 12) {
+      break;
+    }
+  }
+
+  return skills;
+}
+
+// Find a student in the shared student list.
+function findStudent(studentId) {
+  if (studentId === "current") {
+    return currentUser;
+  }
+
+  for (const student of students) {
+    if (student.id === studentId) {
+      return student;
+    }
+  }
+
+  return null;
+}
+
+// Create the shared object used by matching.js and dashboard.js.
+window.SkillSwap = {
+  categories: ["All skills", "Programming", "Web Development", "Database", "Designing", "Other"],
+
+  currentUser: function getCurrentUser() {
+    return currentUser;
   },
 
-  // Save profile changes and update the shared browser data.
-  async updateProfile(updates) {
-    if (!currentUser) throw new Error("You must be signed in to update a profile.");
+  students: function getStudents() {
+    return students;
+  },
 
-    const updatedUser = await apiFetch(`/users/${encodeURIComponent(currentUser.id)}`, {
+  setStudents: function setStudentList(studentList) {
+    students = studentList;
+  },
+
+  apiFetch: apiFetch,
+  getSkillsFromText: getSkillsFromText,
+  getInitials: getInitials,
+  escape: escapeHTML,
+  avatar: createAvatar,
+  findStudent: findStudent,
+
+  // Load the real student profiles from the Express API.
+  async loadUsers() {
+    const users = await apiFetch("/users");
+    students = [];
+
+    for (const user of users) {
+      students.push(normalizeUser(user));
+    }
+
+    return students;
+  },
+
+  // Save changes to the student's profile through the Express API.
+  async updateProfile(updates) {
+    if (!currentUser) {
+      throw new Error("You must be signed in to update a profile.");
+    }
+
+    const endpoint = `/users/${encodeURIComponent(currentUser.id)}`;
+    const updatedUser = await apiFetch(endpoint, {
       method: "PUT",
       body: JSON.stringify(updates)
     });
 
     currentUser = normalizeUser(updatedUser);
-    students = students.map((student) => student.id === currentUser.id ? currentUser : student);
-    renderHeader();
 
-    window.setTimeout(() => window.dispatchEvent(new Event("skillvanta:synced")), 0);
-  },
+    const updatedStudents = [];
 
-  getSkillsFromText,
-  getInitials,
-  escape: escapeHTML,
-  avatar: createAvatar,
-
-  findStudent(id) {
-    if (id === "current") {
-      return currentUser;
+    for (const student of students) {
+      if (student.id === currentUser.id) {
+        updatedStudents.push(currentUser);
+      } else {
+        updatedStudents.push(student);
+      }
     }
 
-    return students.find((student) => student.id === id) || null;
+    students = updatedStudents;
+    renderHeader();
+
+    window.setTimeout(function notifyProfileChange() {
+      window.dispatchEvent(new Event("skillvanta:synced"));
+    }, 0);
   }
 };
 
-// Render the top navigation and login/logout buttons.
-function renderHeader() {
-  const header = document.getElementById("site-header");
-  if (!header) {
-    return;
-  }
-
-  const navLinks = [
+// Create navigation links for the header.
+function getNavigationLinks() {
+  const navigationItems = [
     ["Home", "index.html", "home"],
     ["Explore skills", "explore.html", "explore"],
     ["Dashboard", "dashboard.html", "dashboard"],
     ["Requests", "requests.html", "requests"]
   ];
 
-  let userActions = `
-    <a class="nav-login" href="login.html">Log in</a>
-    <a class="button button-primary nav-cta" href="signup.html">
-      Get started <span>→</span>
-    </a>
-  `;
+  let navigationHTML = "";
 
-  if (currentUser) {
-    const firstName = escapeHTML((currentUser.name || "Student").split(" ")[0]);
-    userActions = `
-      <a class="nav-user" href="dashboard.html">
-        ${createAvatar(currentUser)}
-        <span>${firstName}</span>
+  for (const navigationItem of navigationItems) {
+    const label = navigationItem[0];
+    const link = navigationItem[1];
+    const itemPageName = navigationItem[2];
+    let activeClass = "";
+
+    if (pageName === itemPageName) {
+      activeClass = "active";
+    }
+
+    navigationHTML += `<a href="${link}" class="${activeClass}">${label}</a>`;
+  }
+
+  return navigationHTML;
+}
+
+// Create login/signup or student/logout controls for the header.
+function getUserActions() {
+  if (!currentUser) {
+    return `
+      <a class="nav-login" href="login.html">Log in</a>
+      <a class="button button-primary nav-cta" href="signup.html">
+        Get started <span>→</span>
       </a>
-      <button class="nav-login" id="logout-button" type="button">Log out</button>
     `;
   }
 
-  const navigation = navLinks.map(([label, link, pageName]) => {
-    const activeClass = page === pageName ? "active" : "";
-    return `<a href="${link}" class="${activeClass}">${label}</a>`;
-  }).join("");
+  const firstName = escapeHTML((currentUser.name || "Student").split(" ")[0]);
+
+  return `
+    <a class="nav-user" href="dashboard.html">
+      ${createAvatar(currentUser)}
+      <span>${firstName}</span>
+    </a>
+    <button class="nav-login" id="logout-button" type="button">Log out</button>
+  `;
+}
+
+// Prepare the logout button after the header has been inserted.
+function addLogoutAction() {
+  const logoutButton = document.getElementById("logout-button");
+
+  if (!logoutButton) {
+    return;
+  }
+
+  logoutButton.addEventListener("click", async function handleLogout() {
+    try {
+      await signOut(auth);
+      location.href = "index.html";
+    } catch (error) {
+      console.error("Could not log out:", error);
+      alert("Unable to log out. Please try again.");
+    }
+  });
+}
+
+// Render the shared top navigation.
+function renderHeader() {
+  const header = document.getElementById("site-header");
+
+  if (!header) {
+    return;
+  }
 
   header.innerHTML = `
     <header class="site-header">
@@ -180,36 +308,58 @@ function renderHeader() {
           <span class="brand-mark">↗</span>
           <span>Skill<em>Vanta</em></span>
         </a>
-        <nav class="main-nav" aria-label="Main navigation">${navigation}</nav>
-        <div class="nav-actions">${userActions}</div>
+        <nav class="main-nav" aria-label="Main navigation">
+          ${getNavigationLinks()}
+        </nav>
+        <div class="nav-actions">
+          ${getUserActions()}
+        </div>
       </div>
     </header>
   `;
 
-  const logout = document.getElementById("logout-button");
-  if (logout) {
-    logout.addEventListener("click", async () => {
-      try {
-        await signOut(auth);
-        location.href = "index.html";
-      } catch (error) {
-        console.error("Could not log out:", error);
-        alert("Unable to log out. Please try again.");
-      }
-    });
+  addLogoutAction();
+}
+
+// Render the shared page footer.
+function renderFooter() {
+  const footer = document.getElementById("site-footer");
+
+  if (!footer) {
+    return;
   }
+
+  footer.innerHTML = `
+    <footer class="site-footer">
+      <div class="footer-inner">
+        <a class="brand" href="index.html">
+          <span class="brand-mark">↗</span>
+          <span>Skill<em>Vanta</em></span>
+        </a>
+        <span class="footer-copy">
+          A student peer-learning project · © SkillVanta
+        </span>
+        <div class="footer-links">
+          <a href="explore.html">Explore</a>
+          <a href="dashboard.html">Dashboard</a>
+          <a href="requests.html">Requests</a>
+        </div>
+      </div>
+    </footer>
+  `;
 }
 
-// Render the shared footer.
-const footer = document.getElementById("site-footer");
-if (footer) {
-  footer.innerHTML = `<footer class="site-footer"><div class="footer-inner"><a class="brand" href="index.html"><span class="brand-mark">↗</span><span>Skill<em>Vanta</em></span></a><span class="footer-copy">A student peer-learning project · © SkillVanta</span><div class="footer-links"><a href="explore.html">Explore</a><a href="dashboard.html">Dashboard</a><a href="requests.html">Requests</a></div></div></footer>`;
-}
+renderFooter();
 
-// Save changes made in the own-profile editing form.
-document.addEventListener("submit", async (event) => {
+// Save the profile form when the student edits their own profile.
+document.addEventListener("submit", async function handleProfileSubmit(event) {
   const form = event.target;
-  if (!(form instanceof HTMLFormElement) || form.id !== "profile-edit-form") {
+
+  if (!(form instanceof HTMLFormElement)) {
+    return;
+  }
+
+  if (form.id !== "profile-edit-form") {
     return;
   }
 
@@ -239,6 +389,7 @@ document.addEventListener("submit", async (event) => {
     }
   } catch (error) {
     console.error("Could not update profile:", error);
+
     if (message) {
       message.textContent = "Unable to save your profile. Please try again.";
       message.classList.remove("success");
@@ -246,23 +397,9 @@ document.addEventListener("submit", async (event) => {
   }
 });
 
-// Check login state whenever the page is opened or Firebase login state changes.
-onAuthStateChanged(auth, async (firebaseUser) => {
-  if (!firebaseUser) {
-    currentUser = null;
-    students = [];
-    loadingStudentsPromise = null;
-    renderHeader();
-
-    if (protectedPages.includes(page)) {
-      location.href = "login.html";
-    }
-
-    window.dispatchEvent(new Event("skillvanta:auth-ready"));
-    return;
-  }
-
-  currentUser = {
+// Create a basic student object before Firestore profile data is loaded.
+function createBasicUser(firebaseUser) {
+  return {
     uid: firebaseUser.uid,
     id: firebaseUser.uid,
     name: firebaseUser.displayName || firebaseUser.email || "Student",
@@ -270,16 +407,52 @@ onAuthStateChanged(auth, async (firebaseUser) => {
     skillsOffered: [],
     skillsWanted: []
   };
+}
+
+// Notify the other JavaScript files that authentication is ready.
+function notifyAuthenticationReady() {
+  window.dispatchEvent(new Event("skillvanta:auth-ready"));
+}
+
+// Notify the other JavaScript files that profile data changed.
+function notifyProfileChanged() {
+  window.dispatchEvent(new Event("skillvanta:synced"));
+}
+
+// Handle a student who is logged out.
+function handleLoggedOut() {
+  currentUser = null;
+  students = [];
+  renderHeader();
+
+  if (protectedPages.includes(pageName)) {
+    location.href = "login.html";
+  }
+
+  notifyAuthenticationReady();
+}
+
+// Handle a student who is logged in.
+async function handleLoggedIn(firebaseUser) {
+  currentUser = createBasicUser(firebaseUser);
+
   try {
     await window.SkillSwap.loadUsers();
-    currentUser = students.find((student) => student.id === firebaseUser.uid) || currentUser;
-    renderHeader();
-    window.dispatchEvent(new Event("skillvanta:synced"));
-    window.dispatchEvent(new Event("skillvanta:auth-ready"));
+    currentUser = findStudent(firebaseUser.uid) || currentUser;
   } catch (error) {
     console.error("Could not load SkillVanta profiles:", error);
-    renderHeader();
-    window.dispatchEvent(new Event("skillvanta:synced"));
-    window.dispatchEvent(new Event("skillvanta:auth-ready"));
+  }
+
+  renderHeader();
+  notifyProfileChanged();
+  notifyAuthenticationReady();
+}
+
+// Run whenever Firebase detects login or logout.
+onAuthStateChanged(auth, function checkAuthentication(firebaseUser) {
+  if (!firebaseUser) {
+    handleLoggedOut();
+  } else {
+    handleLoggedIn(firebaseUser);
   }
 });
