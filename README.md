@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # SkillVanta
 
 SkillVanta is a responsive, browser-based peer-learning platform for students who want to exchange skills without money. A student can create a profile, list skills they can teach and skills they want to learn, discover other students, send exchange requests, and accept or reject requests.
@@ -222,3 +223,6 @@ Manage Firebase Authentication users and Firestore documents from the Firebase c
 ## Browser Compatibility
 
 The frontend uses standard HTML, CSS, JavaScript, Firebase Auth ES modules, `fetch`, `URLSearchParams`, and `FormData`. The backend uses Express and Firebase Admin SDK. The application is intended for modern desktop and mobile browsers.
+=======
+# SkillVanta
+>>>>>>> ab69a59de3e2fb0a7a3a12e579549bd8a02c2ec5
