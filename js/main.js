@@ -3,12 +3,8 @@ import { onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/
 
 const page = document.body.dataset.page;
 const protectedPages = ["dashboard", "explore", "requests", "profile"];
-<<<<<<< HEAD
-const API_BASE_URL = "/api";
-=======
-const API_BASE_URL = "http://localhost:5000/api";
 
->>>>>>> 2dc9b08 (Initial project upload)
+const API_BASE_URL = "/api";
 let currentUser = null;
 let students = [];
 let loadingStudentsPromise = null;
