@@ -1,6 +1,6 @@
 import { auth } from "./firebase-config.js";
 
-const API_BASE_URL = "http://localhost:5000/api";
+const API_BASE_URL = "/api";
 const categories = SkillSwap.categories;
 let activeCategory = "All skills";
 const params = new URLSearchParams(location.search);

@@ -1,0 +1,18 @@
+{
+  "name": "skillvanta",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SkillVanta peer-learning web app and Express API",
+  "main": "backend/server.js",
+  "scripts": {
+    "dev": "node backend/server.js",
+    "start": "node backend/server.js",
+    "build": "node --check backend/server.js",
+    "lint": "node --check backend/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "firebase-admin": "^13.0.2"
+  }
+}

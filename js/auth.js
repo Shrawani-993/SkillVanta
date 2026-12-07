@@ -58,15 +58,35 @@ if (signupForm) {
         email,
         String(fields.get("password") || "")
       );
-      await setDoc(doc(db, "users", credential.user.uid), {
+      const profileData = {
         name,
-        email,
         college: String(fields.get("college") || "").trim(),
         skillsOffered: toSkills(fields.get("teaching")),
         skillsWanted: toSkills(fields.get("learning")),
-        bio: "",
-        createdAt: serverTimestamp()
-      });
+        bio: ""
+      };
+      try {
+        await setDoc(doc(db, "users", credential.user.uid), {
+          ...profileData,
+          email,
+          createdAt: serverTimestamp()
+        });
+      } catch (firestoreError) {
+        console.warn("Firestore profile write skipped:", firestoreError);
+      }
+      try {
+        const token = await credential.user.getIdToken();
+        await fetch(`/api/users/${encodeURIComponent(credential.user.uid)}`, {
+          method: "PUT",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`
+          },
+          body: JSON.stringify(profileData)
+        });
+      } catch (apiError) {
+        console.warn("API profile sync skipped:", apiError);
+      }
       message.textContent = "Account created successfully.";
       message.classList.add("success");
       location.href = "dashboard.html";

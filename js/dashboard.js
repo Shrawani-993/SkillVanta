@@ -2,7 +2,7 @@ import { auth } from "./firebase-config.js";
 import { onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 
 const page = document.body.dataset.page;
-const API_BASE_URL = "http://localhost:5000/api";
+const API_BASE_URL = "/api";
 let requestMap = new Map();
 let latestIncoming = [];
 let latestOutgoing = [];

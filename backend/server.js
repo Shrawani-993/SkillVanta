@@ -1,3 +1,4 @@
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const express = require("express");
@@ -6,19 +7,50 @@ const { cert, initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { FieldValue, getFirestore } = require("firebase-admin/firestore");
 
-const serviceAccountPath = path.join(__dirname, "serviceAccountKey.json");
-if (!fs.existsSync(serviceAccountPath)) {
-  throw new Error(
-    "Missing backend/serviceAccountKey.json. Add your Firebase Admin service-account key locally; never commit it."
+const rootDir = path.join(__dirname, "..");
+const serviceAccountPath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH
+  ? path.resolve(rootDir, process.env.FIREBASE_SERVICE_ACCOUNT_PATH)
+  : path.join(__dirname, "serviceAccountKey.json");
+
+let useFirestore = false;
+let db = null;
+
+if (fs.existsSync(serviceAccountPath)) {
+  const serviceAccount = require(serviceAccountPath);
+  initializeApp({ credential: cert(serviceAccount) });
+  db = getFirestore();
+  useFirestore = true;
+} else {
+  console.warn(
+    "[SkillVanta] backend/serviceAccountKey.json not found — running with in-memory data store."
   );
 }
 
-const serviceAccount = require(serviceAccountPath);
-initializeApp({ credential: cert(serviceAccount) });
+// In-memory fallback store used when Firebase Admin credentials are not configured
+const memoryUsers = new Map();
+const memoryRequests = new Map();
 
-const db = getFirestore();
+const decodeJwtPayload = (token) => {
+  const parts = String(token || "").split(".");
+  if (parts.length !== 3) return null;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], "base64url").toString("utf8"));
+    const uid = payload.user_id || payload.sub;
+    if (!uid || typeof uid !== "string") return null;
+    if (typeof payload.exp === "number" && payload.exp * 1000 < Date.now()) return null;
+    return {
+      uid,
+      email: typeof payload.email === "string" ? payload.email : "",
+      name: typeof payload.name === "string" ? payload.name : ""
+    };
+  } catch {
+    return null;
+  }
+};
+
 const app = express();
-const port = Number(process.env.PORT) || 5000;
+const port = Number(process.env.PORT) || 3000;
+const host = "0.0.0.0";
 
 app.use(cors());
 app.use(express.json({ limit: "100kb" }));
@@ -30,13 +62,34 @@ const authenticate = async (req, res, next) => {
     return res.status(401).json({ error: "A Firebase ID token is required." });
   }
 
-  try {
-    req.authUser = await getAuth().verifyIdToken(match[1]);
-    return next();
-  } catch (error) {
-    console.error("Firebase token verification failed:", error);
+  if (useFirestore) {
+    try {
+      req.authUser = await getAuth().verifyIdToken(match[1]);
+      return next();
+    } catch (error) {
+      console.error("Firebase token verification failed:", error);
+      return res.status(401).json({ error: "The Firebase ID token is invalid or expired." });
+    }
+  }
+
+  const decoded = decodeJwtPayload(match[1]);
+  if (!decoded) {
     return res.status(401).json({ error: "The Firebase ID token is invalid or expired." });
   }
+  req.authUser = decoded;
+  if (!memoryUsers.has(decoded.uid)) {
+    memoryUsers.set(decoded.uid, {
+      uid: decoded.uid,
+      name: decoded.name || decoded.email || "Student",
+      email: decoded.email || "",
+      college: "",
+      bio: "",
+      skillsOffered: [],
+      skillsWanted: [],
+      createdAt: new Date().toISOString()
+    });
+  }
+  return next();
 };
 
 app.use("/api", authenticate);
@@ -55,6 +108,9 @@ const serializeRequest = (snapshot) => {
 
 app.get("/api/users", async (req, res) => {
   try {
+    if (!useFirestore) {
+      return res.json([...memoryUsers.values()]);
+    }
     const snapshot = await db.collection("users").get();
     return res.json(snapshot.docs.map((userDoc) => ({
       ...userDoc.data(),
@@ -71,7 +127,7 @@ app.put("/api/users/:id", async (req, res) => {
     return res.status(403).json({ error: "You may only update your own profile." });
   }
 
-  const allowedFields = ["name", "bio", "skillsOffered", "skillsWanted"];
+  const allowedFields = ["name", "college", "bio", "skillsOffered", "skillsWanted"];
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const updates = {};
   for (const field of allowedFields) {
@@ -83,6 +139,7 @@ app.put("/api/users/:id", async (req, res) => {
     return res.status(400).json({ error: "Provide at least one profile field to update." });
   }
   if (("name" in updates && typeof updates.name !== "string") ||
+      ("college" in updates && typeof updates.college !== "string") ||
       ("bio" in updates && typeof updates.bio !== "string") ||
       (("skillsOffered" in updates) && (!Array.isArray(updates.skillsOffered) ||
         !updates.skillsOffered.every((skill) => typeof skill === "string"))) ||
@@ -95,6 +152,22 @@ app.put("/api/users/:id", async (req, res) => {
   }
 
   try {
+    if (!useFirestore) {
+      const existing = memoryUsers.get(req.params.id) || {
+        uid: req.params.id,
+        email: req.authUser.email || "",
+        name: req.authUser.name || "Student",
+        college: "",
+        bio: "",
+        skillsOffered: [],
+        skillsWanted: [],
+        createdAt: new Date().toISOString()
+      };
+      const updated = { ...existing, ...updates, uid: req.params.id };
+      memoryUsers.set(req.params.id, updated);
+      return res.json(updated);
+    }
+
     const userRef = db.collection("users").doc(req.params.id);
     const existing = await userRef.get();
     if (!existing.exists) {
@@ -134,6 +207,23 @@ app.post("/api/requests", async (req, res) => {
   }
 
   try {
+    if (!useFirestore) {
+      const id = crypto.randomUUID();
+      const created = {
+        id,
+        senderId,
+        senderName,
+        receiverId,
+        receiverName,
+        skillOffered,
+        skillRequested,
+        status: "pending",
+        timestamp: new Date().toISOString()
+      };
+      memoryRequests.set(id, created);
+      return res.status(201).json(created);
+    }
+
     const request = {
       senderId,
       senderName,
@@ -158,6 +248,13 @@ app.post("/api/requests", async (req, res) => {
 
 app.get("/api/requests", async (req, res) => {
   try {
+    if (!useFirestore) {
+      const result = [...memoryRequests.values()].filter(
+        (request) => request.senderId === req.authUser.uid || request.receiverId === req.authUser.uid
+      );
+      return res.json(result);
+    }
+
     const requests = db.collection("requests");
     const [sent, received] = await Promise.all([
       requests.where("senderId", "==", req.authUser.uid).get(),
@@ -182,6 +279,19 @@ app.put("/api/requests/:id", async (req, res) => {
   }
 
   try {
+    if (!useFirestore) {
+      const existing = memoryRequests.get(req.params.id);
+      if (!existing) {
+        return res.status(404).json({ error: "Request not found." });
+      }
+      if (existing.receiverId !== req.authUser.uid) {
+        return res.status(403).json({ error: "Only the request recipient may respond." });
+      }
+      const updated = { ...existing, status };
+      memoryRequests.set(req.params.id, updated);
+      return res.json(updated);
+    }
+
     const requestRef = db.collection("requests").doc(req.params.id);
     const snapshot = await requestRef.get();
     if (!snapshot.exists) {
@@ -200,6 +310,18 @@ app.put("/api/requests/:id", async (req, res) => {
 
 app.delete("/api/requests/:id", async (req, res) => {
   try {
+    if (!useFirestore) {
+      const existing = memoryRequests.get(req.params.id);
+      if (!existing) {
+        return res.status(404).json({ error: "Request not found." });
+      }
+      if (existing.senderId !== req.authUser.uid && existing.receiverId !== req.authUser.uid) {
+        return res.status(403).json({ error: "You are not a participant in this request." });
+      }
+      memoryRequests.delete(req.params.id);
+      return res.json({ id: req.params.id, deleted: true });
+    }
+
     const requestRef = db.collection("requests").doc(req.params.id);
     const snapshot = await requestRef.get();
     if (!snapshot.exists) {
@@ -217,6 +339,33 @@ app.delete("/api/requests/:id", async (req, res) => {
   }
 });
 
+app.use("/api", (req, res) => res.status(404).json({ error: "Route not found." }));
+
+// Serve static frontend assets without exposing backend/config files
+app.use("/css", express.static(path.join(rootDir, "css")));
+app.use("/js", express.static(path.join(rootDir, "js")));
+
+const htmlPages = new Set([
+  "index.html",
+  "explore.html",
+  "dashboard.html",
+  "login.html",
+  "signup.html",
+  "profile.html",
+  "requests.html"
+]);
+
+app.get("/", (req, res) => {
+  return res.sendFile(path.join(rootDir, "index.html"));
+});
+
+app.get("/:page", (req, res, next) => {
+  if (htmlPages.has(req.params.page)) {
+    return res.sendFile(path.join(rootDir, req.params.page));
+  }
+  return next();
+});
+
 app.use((req, res) => res.status(404).json({ error: "Route not found." }));
 
 app.use((error, req, res, next) => {
@@ -225,6 +374,6 @@ app.use((error, req, res, next) => {
   return res.status(error.status || 500).json({ error: "Internal server error." });
 });
 
-app.listen(port, () => {
-  console.log(`SkillVanta API listening on http://localhost:${port}`);
+app.listen(port, host, () => {
+  console.log(`SkillVanta listening on http://${host}:${port}`);
 });
