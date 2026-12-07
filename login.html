@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Log in — SkillVanta</title><link rel="stylesheet" href="css/style.css">
+<script type="module" src="js/main.js"></script>
+<script type="module" src="js/auth.js"></script>
+</head>
+<body data-page="login"><div id="site-header"></div>
+  <main class="auth-page container">
+    <section class="auth-aside"><span class="eyebrow">SKILLVANTA</span><h1>Continue learning<br>with your peers.</h1><p>Log in to update your skills, review exchange requests, and find students with shared learning goals.</p><div class="quote-card"><span class="quote-mark">“</span><p>Learn a skill from a fellow student, then share something you know in return.</p><div class="quote-person"><span class="avatar avatar-peach">SV</span><span><strong>Peer learning</strong><small>Skills shared both ways</small></span></div></div></section>
+    <section class="auth-card"><span class="eyebrow">ACCOUNT ACCESS</span><h2>Log in to SkillVanta</h2><p class="muted">Use your registered email and password.</p>
+      <form id="login-form" class="form-stack">
+        <label>Email address<input name="email" type="email" placeholder="you@college.edu" autocomplete="email" required></label>
+        <label>Password<input name="password" type="password" placeholder="Enter your password" autocomplete="current-password" required minlength="6"></label>
+        <p class="form-message" id="login-message" role="status"></p>
+        <button class="button button-primary button-full" type="submit">Log in <span>→</span></button>
+      </form>
+      <p class="auth-switch">New to SkillVanta? <a href="signup.html">Create an account</a></p>
+      <div class="demo-hint"><strong>New to SkillVanta?</strong><br>Create an account to start exchanging skills.</div>
+    </section>
+  </main><div id="site-footer"></div>
+</body></html>

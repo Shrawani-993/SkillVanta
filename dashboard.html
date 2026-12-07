@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Your dashboard — SkillVanta</title><link rel="stylesheet" href="css/style.css"><script type="module" src="js/main.js"></script>
+<script type="module" src="js/dashboard.js"></script>
+<body data-page="dashboard"><div id="site-header"></div><main class="container app-page">
+  <div class="dashboard-welcome"><div><span class="eyebrow">STUDENT DASHBOARD</span><h1 id="welcome-heading">Welcome back!</h1><p class="muted">Manage your skills and keep track of your learning connections.</p></div><a class="button button-primary" href="explore.html">Explore students <span>→</span></a></div>
+  <div class="dashboard-grid">
+    <section class="panel profile-summary"><div class="panel-top"><span class="eyebrow">YOUR PROFILE</span><a class="text-link" href="profile.html">View profile ↗</a></div><div id="dashboard-profile"></div><div class="profile-divider"></div><div class="skill-group"><div class="panel-top"><h3>Skills I can teach</h3><button class="icon-button" id="add-teach-skill" aria-label="Add a teaching skill">+</button></div><div id="teach-skills" class="tag-list"></div></div><div class="skill-group"><div class="panel-top"><h3>Skills I want to learn</h3><button class="icon-button" id="add-learn-skill" aria-label="Add a learning skill">+</button></div><div id="learn-skills" class="tag-list"></div></div></section>
+    <section class="panel stat-panel"><span class="eyebrow">YOUR ACTIVITY</span><div class="stat-row"><div><span class="stat-number" id="connection-count">0</span><span class="stat-label">Accepted connections</span></div><span class="stat-icon">↗</span></div><div class="stat-divider"></div><div class="stat-bottom"><span>Review your exchanges</span><a class="text-link" href="requests.html">View requests →</a></div></section>
+    <section class="panel recommendations"><div class="panel-top"><div><span class="eyebrow">BASED ON YOUR LEARNING GOALS</span><h2>Students to explore</h2></div><a class="text-link" href="explore.html">Browse all →</a></div><div id="recommended-students" class="recommendation-list"></div></section>
+    <section class="panel pending-panel"><div class="panel-top"><div><span class="eyebrow">IN YOUR INBOX</span><h2>Pending requests</h2></div><a class="text-link" href="requests.html">Open requests →</a></div><div id="dashboard-requests" class="pending-list"></div></section>
+  </div>
+</main><div id="site-footer"></div></body></html>

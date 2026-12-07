@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create an account — SkillVanta</title><link rel="stylesheet" href="css/style.css">
+  <script type="module" src="js/main.js"></script>
+<script type="module" src="js/auth.js"></script>
+</head>
+<body data-page="signup"><div id="site-header"></div>
+  <main class="auth-page signup-page container">
+    <section class="auth-aside"><span class="eyebrow">JOIN SKILLVANTA</span><h1>Build your student<br>learning profile.</h1><p>List skills you can share and topics you would like to learn. You can update your skill list later from the dashboard.</p><div class="signup-perks"><div><span>✎</span><p><strong>Describe your skills</strong><small>Add the subjects you can teach and want to learn.</small></p></div><div><span>◎</span><p><strong>Find other students</strong><small>Search profiles by skill, name, or college.</small></p></div><div><span>↗</span><p><strong>Send an exchange request</strong><small>Propose a peer-to-peer skill swap.</small></p></div></div></section>
+    <section class="auth-card signup-card"><span class="eyebrow">NEW STUDENT PROFILE</span><h2>Create your account</h2><p class="muted">Enter your details to get started.</p>
+      <form id="signup-form" class="form-stack">
+        <label>Full name<input name="name" type="text" placeholder="e.g. Jamie Morgan" autocomplete="name" required minlength="2"></label>
+        <label>Email address<input name="email" type="email" placeholder="you@college.edu" autocomplete="email" required></label>
+        <label>College or university<input name="college" type="text" placeholder="e.g. Eastlake University" required></label>
+        <label>Password<input name="password" type="password" placeholder="At least 6 characters" autocomplete="new-password" required minlength="6"></label>
+        <div class="form-row">
+          <label>Skills I can teach<input name="teaching" type="text" placeholder="Python, Figma"></label>
+          <label>Skills I want to learn<input name="learning" type="text" placeholder="Java, UI/UX"></label>
+        </div>
+        <small class="field-help">Separate skills with commas. You can update these any time.</small>
+        <p class="form-message" id="signup-message" role="status"></p>
+        <button class="button button-primary button-full" type="submit">Create account <span>→</span></button>
+      </form>
+      <p class="auth-switch">Already have an account? <a href="login.html">Log in</a></p>
+    </section>
+  </main><div id="site-footer"></div>
+</body></html>
