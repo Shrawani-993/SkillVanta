@@ -1,1303 +1,700 @@
-import { auth, db, serverTimestamp } from "./firebase-config.js";
+// Simple SkillVanta frontend code
+import { auth, db, storage, serverTimestamp } from "./firebase-config.js";
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   signOut,
   onAuthStateChanged
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
-import { doc, setDoc } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import {
+  doc,
+  setDoc
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import {
+  ref,
+  uploadBytes,
+  getDownloadURL
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-storage.js";
 
-const pageName = document.body.dataset.page;
-const API_BASE_URL = "/api";
-const protectedPages = ["dashboard", "explore", "profile", "requests"];
-const categories = ["All skills", "Programming", "Web Development", "Database", "Designing", "Other"];
-
-let currentUser = null;
+let user = null;
 let students = [];
-let receivedRequests = [];
-let sentRequests = [];
+let received = [];
+let sent = [];
+let page = document.body.dataset.page;
+let apiUrl =
+  location.port && location.port !== "5000"
+    ? "http://127.0.0.1:5000"
+    : "";
 
-// Send an authenticated request to the Express API.
-async function apiFetch(endpoint, options) {
-  if (!auth.currentUser) {
-    throw new Error("You must be signed in.");
+// Easy shortcuts
+function find(id) {
+  return document.getElementById(id);
+}
+
+function escapeText(text) {
+  return String(text || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+function showMessage(text) {
+  let message = find("page-message");
+  if (!message) {
+    message = document.createElement("p");
+    message.id = "page-message";
+    document.querySelector("main")?.prepend(message);
   }
+  message.textContent = text;
+}
 
-  const token = await auth.currentUser.getIdToken();
-  const headers = {
-    Authorization: `Bearer ${token}`
+function skills(text) {
+  if (!text) return [];
+  return String(text).split(",").map(function (item) {
+    return item.trim();
+  }).filter(function (item) {
+    return item;
+  }).slice(0, 12);
+}
+
+// Send a request to the Express server
+async function api(path, method = "GET", data = null) {
+  if (!auth.currentUser) throw new Error("Please log in.");
+
+  let token = await auth.currentUser.getIdToken();
+  let options = {
+    method: method,
+    headers: { "Authorization": "Bearer " + token }
   };
 
-  if (options && options.body) {
-    headers["Content-Type"] = "application/json";
+  if (data) {
+    options.headers["Content-Type"] = "application/json";
+    options.body = JSON.stringify(data);
   }
 
-  const response = await fetch(API_BASE_URL + endpoint, {
-    method: options && options.method ? options.method : "GET",
-    headers: headers,
-    body: options && options.body ? options.body : undefined
-  });
-
-  const text = await response.text();
-  let result = null;
+  let response = await fetch(apiUrl + "/api" + path, options);
+  let text = await response.text();
+  let result = {};
 
   if (text) {
-    result = JSON.parse(text);
+    try {
+      result = JSON.parse(text);
+    } catch (error) {
+      throw new Error("Server did not return JSON. Start the Express server.");
+    }
   }
 
   if (!response.ok) {
-    if (result && result.error) {
-      throw new Error(result.error);
-    }
-
-    throw new Error("API request failed.");
+    throw new Error(result.error || "Something went wrong.");
   }
-
   return result;
 }
 
-// Convert a Firestore user into a browser-friendly student object.
-function normalizeUser(user) {
-  let offered = [];
-  let wanted = [];
+async function showSetupStatus() {
+  try {
+    let response = await fetch(apiUrl + "/api/status");
+    let data = await response.json();
+    if (data.ready) return;
 
-  if (Array.isArray(user.skillsOffered)) {
-    offered = user.skillsOffered;
-  }
-
-  if (Array.isArray(user.skillsWanted)) {
-    wanted = user.skillsWanted;
-  }
-
-  return {
-    ...user,
-    id: user.uid,
-    skillsOffered: offered,
-    skillsWanted: wanted
-  };
-}
-
-// Load all student profiles through Express.
-async function loadUsers() {
-  const users = await apiFetch("/users");
-  students = [];
-
-  for (const user of users) {
-    students.push(normalizeUser(user));
-  }
-
-  if (auth.currentUser) {
-    const ownProfile = findStudent(auth.currentUser.uid);
-
-    if (ownProfile) {
-      currentUser = ownProfile;
+    let message = find("firebase-status");
+    if (message) {
+      message.textContent = data.message;
     }
+  } catch (error) {
+    console.error("Could not check Firebase setup:", error);
   }
 }
 
-// Find one student by Firebase UID.
-function findStudent(studentId) {
-  for (const student of students) {
-    if (student.id === studentId) {
-      return student;
-    }
+// Header menu
+function showHeader() {
+  let header = find("site-header");
+  if (!header) return;
+
+  let links = `
+    <a href="index.html">Home</a>
+    <a href="explore.html">Explore</a>
+    <a href="dashboard.html">Dashboard</a>
+    <a href="requests.html">Requests</a>`;
+
+  let buttons = `
+    <a href="login.html">Log in</a>
+    <a class="button" href="signup.html">Sign up</a>`;
+
+  if (user) {
+    buttons = `
+      <a href="dashboard.html">${escapeText(user.name || "Student")}</a>
+      <button id="logout" type="button">Log out</button>`;
   }
 
-  return null;
-}
-
-// Convert comma-separated skills into an array.
-function getSkills(value) {
-  const parts = String(value || "").split(",");
-  const skills = [];
-
-  for (const part of parts) {
-    const skill = part.trim();
-
-    if (skill) {
-      skills.push(skill);
-    }
-
-    if (skills.length === 12) {
-      break;
-    }
-  }
-
-  return skills;
-}
-
-// Prevent student names and skills from breaking generated HTML.
-function escapeHTML(value) {
-  const text = String(value || "");
-
-  return text.replace(/[&<>"']/g, function replaceCharacter(character) {
-    if (character === "&") return "&amp;";
-    if (character === "<") return "&lt;";
-    if (character === ">") return "&gt;";
-    if (character === '"') return "&quot;";
-    if (character === "'") return "&#39;";
-    return character;
-  });
-}
-
-// Create two-letter initials for an avatar.
-function getInitials(name) {
-  const safeName = String(name || "Student").trim();
-  const parts = safeName.split(/\s+/);
-  let initials = "";
-
-  for (let index = 0; index < parts.length && index < 2; index++) {
-    if (parts[index]) {
-      initials += parts[index][0];
-    }
-  }
-
-  return initials.toUpperCase() || "?";
-}
-
-// Create avatar HTML.
-function createAvatar(person) {
-  const initials = escapeHTML(person.avatar || getInitials(person.name));
-  const color = escapeHTML(person.color || "lilac");
-
-  return `<span class="avatar avatar-${color}">${initials}</span>`;
-}
-
-// Render the shared header and logout button.
-function renderHeader() {
-  const header = document.getElementById("site-header");
-
-  if (!header) {
-    return;
-  }
-
-  let links = "";
-  const navigation = [
-    ["Home", "index.html", "home"],
-    ["Explore skills", "explore.html", "explore"],
-    ["Dashboard", "dashboard.html", "dashboard"],
-    ["Requests", "requests.html", "requests"]
-  ];
-
-  for (const item of navigation) {
-    let activeClass = "";
-
-    if (pageName === item[2]) {
-      activeClass = "active";
-    }
-
-    links += `<a href="${item[1]}" class="${activeClass}">${item[0]}</a>`;
-  }
-
-  let actions =
-    `<a class="nav-login" href="login.html">Log in</a>
-     <a class="button button-primary nav-cta" href="signup.html">Get started →</a>`;
-
-  if (currentUser) {
-    const firstName = escapeHTML((currentUser.name || "Student").split(" ")[0]);
-
-    actions =
-      `<a class="nav-user" href="dashboard.html">
-        ${createAvatar(currentUser)}
-        <span>${firstName}</span>
-      </a>
-      <button class="nav-login" id="logout-button" type="button">Log out</button>`;
-  }
-
-  header.innerHTML =
-    `<header class="site-header">
-      <div class="nav-inner">
-        <a class="brand" href="index.html">
-          <span class="brand-mark">↗</span>
-          <span>Skill<em>Vanta</em></span>
-        </a>
-        <nav class="main-nav" aria-label="Main navigation">${links}</nav>
-        <div class="nav-actions">${actions}</div>
-      </div>
+  header.innerHTML = `
+    <header class="header">
+      <a class="logo" href="index.html">SkillVanta</a>
+      <nav>${links}</nav>
+      <div class="header-actions">${buttons}</div>
     </header>`;
 
-  const logoutButton = document.getElementById("logout-button");
-
-  if (logoutButton) {
-    logoutButton.addEventListener("click", async function handleLogout() {
-      try {
-        await signOut(auth);
-        location.href = "index.html";
-      } catch (error) {
-        console.error("Could not log out:", error);
-        alert("Unable to log out.");
-      }
-    });
+  if (find("logout")) {
+    find("logout").onclick = async function () {
+      await signOut(auth);
+      location.href = "index.html";
+    };
   }
 }
 
-// Render the shared footer.
-function renderFooter() {
-  const footer = document.getElementById("site-footer");
-
-  if (!footer) {
-    return;
+// Footer
+function showFooter() {
+  let footer = find("site-footer");
+  if (footer) {
+    footer.innerHTML = `<footer>SkillVanta - Student peer learning</footer>`;
   }
-
-  footer.innerHTML =
-    `<footer class="site-footer">
-      <div class="footer-inner">
-        <a class="brand" href="index.html">
-          <span class="brand-mark">↗</span>
-          <span>Skill<em>Vanta</em></span>
-        </a>
-        <span class="footer-copy">A student peer-learning project · © SkillVanta</span>
-        <div class="footer-links">
-          <a href="explore.html">Explore</a>
-          <a href="dashboard.html">Dashboard</a>
-          <a href="requests.html">Requests</a>
-        </div>
-      </div>
-    </footer>`;
 }
 
-// Display a login or signup error.
-function showAuthError(element, error) {
-  if (!element) {
-    return;
-  }
-
-  if (error.code === "auth/email-already-in-use") {
-    element.textContent = "An account already exists for this email.";
-  } else if (error.code === "auth/invalid-credential") {
-    element.textContent = "That email and password do not match.";
-  } else if (error.message) {
-    element.textContent = error.message;
-  } else {
-    element.textContent = "Something went wrong.";
-  }
-
-  element.classList.remove("success");
-}
-
-// Handle login form submission.
-async function loginStudent(form) {
-  const fields = new FormData(form);
-  const email = String(fields.get("email") || "").trim();
-  const password = String(fields.get("password") || "");
-  const message = document.getElementById("login-message");
-
+// Login and signup
+async function login(form) {
+  let data = new FormData(form);
   try {
-    await signInWithEmailAndPassword(auth, email, password);
-
-    if (message) {
-      message.textContent = "Login successful.";
-      message.classList.add("success");
-    }
-
+    await signInWithEmailAndPassword(
+      auth,
+      data.get("email"),
+      data.get("password")
+    );
     location.href = "dashboard.html";
   } catch (error) {
-    showAuthError(message, error);
+    find("login-message").textContent = "Email or password is wrong.";
   }
 }
 
-// Create the initial Firestore student profile.
-async function createFirestoreProfile(userId, email, profile) {
-  try {
-    await setDoc(doc(db, "users", userId), {
-      name: profile.name,
-      email: email,
-      college: profile.college,
-      skillsOffered: profile.skillsOffered,
-      skillsWanted: profile.skillsWanted,
-      bio: "",
-      createdAt: serverTimestamp()
-    });
-  } catch (error) {
-    console.warn("Firestore profile write skipped:", error);
-  }
-}
-
-// Handle signup form submission.
-async function signupStudent(form) {
-  const fields = new FormData(form);
-  const name = String(fields.get("name") || "").trim();
-  const email = String(fields.get("email") || "").trim();
-  const password = String(fields.get("password") || "");
-  const college = String(fields.get("college") || "").trim();
-  const profile = {
-    name: name,
-    college: college,
-    skillsOffered: getSkills(fields.get("teaching")),
-    skillsWanted: getSkills(fields.get("learning")),
-    bio: ""
+async function signup(form) {
+  let data = new FormData(form);
+  let profile = {
+    name: data.get("name").trim(),
+    college: data.get("college").trim(),
+    bio: "",
+    skillsOffered: skills(data.get("teaching")),
+    skillsWanted: skills(data.get("learning"))
   };
-  const message = document.getElementById("signup-message");
 
   try {
-    const credential = await createUserWithEmailAndPassword(auth, email, password);
-    await createFirestoreProfile(credential.user.uid, email, profile);
+    let account = await createUserWithEmailAndPassword(
+      auth,
+      data.get("email"),
+      data.get("password")
+    );
 
     try {
-      const token = await credential.user.getIdToken();
-      await fetch(API_BASE_URL + `/users/${encodeURIComponent(credential.user.uid)}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`
-        },
-        body: JSON.stringify(profile)
+      await setDoc(doc(db, "users", account.user.uid), {
+        ...profile,
+        email: data.get("email").trim(),
+        createdAt: serverTimestamp()
       });
-    } catch (apiError) {
-      console.warn("API profile sync skipped:", apiError);
+    } catch (error) {
+      console.error("Direct profile save failed:", error);
     }
 
-    if (message) {
-      message.textContent = "Account created successfully.";
-      message.classList.add("success");
+    try {
+      await api("/users/" + account.user.uid, "POST", {
+        ...profile,
+        email: data.get("email").trim()
+      });
+    } catch (error) {
+      console.error("Server profile save unavailable:", error);
     }
 
     location.href = "dashboard.html";
   } catch (error) {
-    showAuthError(message, error);
+    find("signup-message").textContent =
+      error.message || "Could not create account.";
   }
 }
 
-// Save changes made in the profile edit form.
-async function saveProfile(form) {
-  if (!currentUser) {
-    location.href = "login.html";
-    return;
-  }
-
-  const fields = new FormData(form);
-  const updates = {
-    name: String(fields.get("name") || "").trim(),
-    bio: String(fields.get("bio") || "").trim(),
-    skillsOffered: getSkills(fields.get("skillsOffered")),
-    skillsWanted: getSkills(fields.get("skillsWanted"))
-  };
-
+// Load users from Firestore through Express
+async function loadUsers() {
   try {
-    const updated = await apiFetch(`/users/${encodeURIComponent(currentUser.id)}`, {
-      method: "PUT",
-      body: JSON.stringify(updates)
+    let list = await api("/users");
+    students = list.map(function (person) {
+      person.id = person.uid;
+      person.skillsOffered = person.skillsOffered || [];
+      person.skillsWanted = person.skillsWanted || [];
+      return person;
     });
 
-    currentUser = normalizeUser(updated);
-
-    for (let index = 0; index < students.length; index++) {
-      if (students[index].id === currentUser.id) {
-        students[index] = currentUser;
-      }
-    }
-
-    renderCurrentPage();
-
-    const message = document.getElementById("profile-message");
-    if (message) {
-      message.textContent = "Profile updated successfully.";
-      message.classList.add("success");
-    }
+    user = students.find(function (person) {
+      return person.id === auth.currentUser.uid;
+    }) || user;
   } catch (error) {
-    console.error("Could not update profile:", error);
-    const message = document.getElementById("profile-message");
-
-    if (message) {
-      message.textContent = "Unable to save your profile.";
-      message.classList.remove("success");
-    }
+    students = [];
   }
 }
 
-// Add or remove dashboard skills.
-async function updateSkill(fieldName, newSkills) {
-  if (!currentUser) {
-    return;
-  }
+// Explore page
+function showExplore() {
+  let grid = find("student-grid");
+  if (!grid) return;
 
-  const updates = {};
-  updates[fieldName] = newSkills;
+  let search = find("student-search").value.toLowerCase();
+  let category = document.querySelector(".filter.active");
+  category = category ? category.textContent : "All";
+  let html = "";
+  let count = 0;
 
-  try {
-    const updated = await apiFetch(`/users/${encodeURIComponent(currentUser.id)}`, {
-      method: "PUT",
-      body: JSON.stringify(updates)
-    });
+  for (let person of students) {
+    if (person.id === auth.currentUser.uid) continue;
 
-    currentUser = normalizeUser(updated);
+    let text = [
+      person.name,
+      person.college,
+      person.bio,
+      ...person.skillsOffered,
+      ...person.skillsWanted
+    ].join(" ").toLowerCase();
 
-    for (let index = 0; index < students.length; index++) {
-      if (students[index].id === currentUser.id) {
-        students[index] = currentUser;
-      }
-    }
+    if (search && !text.includes(search)) continue;
+    if (category !== "All" && !person.skillsOffered.concat(person.skillsWanted).join(" ").toLowerCase().includes(category.toLowerCase())) continue;
 
-    renderDashboard();
-  } catch (error) {
-    console.error("Could not update skills:", error);
-    alert("Unable to update your skills.");
-  }
-}
+    count++;
+    let teach = person.skillsOffered.map(function (item) {
+      return `<span>${escapeText(item)}</span>`;
+    }).join("");
+    let learn = person.skillsWanted.map(function (item) {
+      return `<span>${escapeText(item)}</span>`;
+    }).join("");
 
-// Filter and render the student directory.
-function renderExplore() {
-  const grid = document.getElementById("student-grid");
-  if (!grid) {
-    return;
-  }
-
-  const searchInput = document.getElementById("student-search");
-  let query = "";
-
-  if (searchInput) {
-    query = searchInput.value.trim().toLowerCase();
-  }
-
-  const filterButtons = document.querySelectorAll(".filter-chip");
-  let selectedCategory = "All skills";
-
-  for (const button of filterButtons) {
-    if (button.classList.contains("active")) {
-      selectedCategory = button.dataset.category;
-    }
-  }
-
-  let cardHTML = "";
-  let studentCount = 0;
-
-  for (const student of students) {
-    if (currentUser && student.id === currentUser.id) {
-      continue;
-    }
-
-    const offered = student.skillsOffered || [];
-    const wanted = student.skillsWanted || [];
-    const searchableText =
-      `${student.name || ""} ${student.college || ""} ${student.bio || ""} ` +
-      offered.join(" ") + " " +
-      wanted.join(" ");
-
-    if (query && !searchableText.toLowerCase().includes(query)) {
-      continue;
-    }
-
-    if (selectedCategory !== "All skills") {
-      let matchesCategory = false;
-
-      const categoryWords = {
-        Programming: ["python", "java", "coding", "programming", "c++"],
-        "Web Development": ["html", "css", "javascript", "web", "frontend", "react"],
-        Database: ["sql", "database", "mysql", "data"],
-        Designing: ["design", "figma", "photoshop", "ui", "ux"]
-      };
-
-      if (student.category === selectedCategory) {
-        matchesCategory = true;
-      }
-
-      if (categoryWords[selectedCategory]) {
-        for (const skill of offered.concat(wanted)) {
-          for (const word of categoryWords[selectedCategory]) {
-            if (skill.toLowerCase().includes(word)) {
-              matchesCategory = true;
-            }
-          }
-        }
-      }
-
-      if (selectedCategory === "Other") {
-        matchesCategory = true;
-
-        for (const skill of offered.concat(wanted)) {
-          for (const categoryName in categoryWords) {
-            for (const word of categoryWords[categoryName]) {
-              if (skill.toLowerCase().includes(word)) {
-                matchesCategory = false;
-              }
-            }
-          }
-        }
-      }
-
-      if (!matchesCategory) {
-        continue;
-      }
-    }
-
-    studentCount++;
-
-    let offeredHTML = "";
-    let wantedHTML = "";
-
-    for (let index = 0; index < offered.length && index < 3; index++) {
-      offeredHTML += `<span class="skill-tag">${escapeHTML(offered[index])}</span>`;
-    }
-
-    for (let index = 0; index < wanted.length && index < 2; index++) {
-      wantedHTML += `<span class="skill-tag learning">${escapeHTML(wanted[index])}</span>`;
-    }
-
-    cardHTML +=
-      `<article class="student-card">
-        <div class="student-card-head">
-          ${createAvatar(student)}
-          <div>
-            <h3>${escapeHTML(student.name)}</h3>
-            <p>${escapeHTML(student.college || "Student")} · ${escapeHTML(student.level || "Student")}</p>
-          </div>
-        </div>
-        <p class="student-card-bio">${escapeHTML(student.bio || "")}</p>
-        <span class="eyebrow">CAN TEACH</span>
-        <div class="tag-list">${offeredHTML}</div>
-        <span class="eyebrow">WANTS TO LEARN</span>
-        <div class="tag-list">${wantedHTML}</div>
-        <div class="student-card-actions">
-          <a class="button button-secondary" href="profile.html?id=${encodeURIComponent(student.id)}">View profile</a>
-          <button class="button button-primary connect-button" type="button" data-id="${escapeHTML(student.id)}">Request Swap →</button>
-        </div>
+    html += `
+      <article class="card">
+        <h3>${escapeText(person.name)}</h3>
+        <p>${escapeText(person.college || "Student")}</p>
+        <p>Can teach: ${teach || "None"}</p>
+        <p>Wants: ${learn || "None"}</p>
+        <a class="button" href="profile.html?id=${person.id}">View profile</a>
+        <button class="send" data-id="${person.id}">Send request</button>
       </article>`;
   }
 
-  if (studentCount === 0) {
-    cardHTML =
-      `<div class="empty-state" style="grid-column:1/-1">
-        <strong>No students found</strong>
-        Try a different search or category.
-      </div>`;
-  }
+  grid.innerHTML = html || "<p>No students found.</p>";
+  find("results-count").textContent = count + " students";
 
-  grid.innerHTML = cardHTML;
-
-  const count = document.getElementById("results-count");
-  if (count) {
-    if (studentCount === 1) {
-      count.textContent = "1 student";
-    } else {
-      count.textContent = `${studentCount} students`;
-    }
-  }
-
-  const requestButtons = grid.querySelectorAll(".connect-button");
-  for (const button of requestButtons) {
-    button.addEventListener("click", function sendStudentRequest() {
+  document.querySelectorAll(".send").forEach(function (button) {
+    button.onclick = function () {
       sendRequest(button.dataset.id);
+    };
+  });
+}
+
+function makeFilters() {
+  let box = find("category-filters");
+  if (!box) return;
+
+  let names = ["All", "Programming", "Web", "Database", "Design", "Other"];
+  box.innerHTML = names.map(function (name, index) {
+    return `<button class="filter ${index === 0 ? "active" : ""}" type="button">${name}</button>`;
+  }).join("");
+
+  box.onclick = function (event) {
+    if (!event.target.classList.contains("filter")) return;
+    document.querySelectorAll(".filter").forEach(function (button) {
+      button.classList.remove("active");
     });
-  }
+    event.target.classList.add("active");
+    showExplore();
+  };
+  find("student-search").oninput = showExplore;
 }
 
-// Create category buttons on the Explore page.
-function setupExploreFilters() {
-  const filterBox = document.getElementById("category-filters");
-
-  if (!filterBox) {
-    return;
-  }
-
-  let filterHTML = "";
-
-  for (const category of categories) {
-    let activeClass = "";
-
-    if (category === "All skills") {
-      activeClass = "active";
-    }
-
-    filterHTML +=
-      `<button type="button" class="filter-chip ${activeClass}" data-category="${escapeHTML(category)}">
-        ${escapeHTML(category)}
-      </button>`;
-  }
-
-  filterBox.innerHTML = filterHTML;
-
-  filterBox.addEventListener("click", function chooseCategory(event) {
-    const button = event.target.closest("[data-category]");
-
-    if (!button) {
-      return;
-    }
-
-    const buttons = filterBox.querySelectorAll(".filter-chip");
-
-    for (const filterButton of buttons) {
-      filterButton.classList.remove("active");
-    }
-
-    button.classList.add("active");
-    renderExplore();
+// Skill request CRUD
+async function sendRequest(id) {
+  let person = students.find(function (item) {
+    return item.id === id;
   });
-
-  const searchInput = document.getElementById("student-search");
-  if (searchInput) {
-    searchInput.addEventListener("input", renderExplore);
-  }
-
-  document.addEventListener("keydown", function focusSearch(event) {
-    if (event.key === "/" && document.activeElement.tagName !== "INPUT" &&
-        document.activeElement.tagName !== "TEXTAREA") {
-      event.preventDefault();
-
-      if (searchInput) {
-        searchInput.focus();
-      }
-    }
-  });
-}
-
-// Create a skill-exchange request.
-async function sendRequest(studentId) {
-  if (!auth.currentUser || !currentUser) {
-    location.href = "login.html";
-    return;
-  }
-
-  const student = findStudent(studentId);
-  if (!student) {
-    return;
-  }
-
-  let offered = "a skill I can share";
-  let requested = "one of your skills";
-
-  if (currentUser.skillsOffered && currentUser.skillsOffered.length > 0) {
-    offered = currentUser.skillsOffered[0];
-  }
-
-  if (student.skillsOffered && student.skillsOffered.length > 0) {
-    requested = student.skillsOffered[0];
-  }
+  if (!person) return;
 
   try {
-    await apiFetch("/requests", {
-      method: "POST",
-      body: JSON.stringify({
-        senderId: auth.currentUser.uid,
-        senderName: currentUser.name || "Student",
-        receiverId: studentId,
-        receiverName: student.name || "Student",
-        skillOffered: offered,
-        skillRequested: requested
-      })
+    await api("/requests", "POST", {
+      senderId: auth.currentUser.uid,
+      senderName: user.name,
+      receiverId: id,
+      receiverName: person.name,
+      skillOffered: user.skillsOffered[0] || "My skill",
+      skillRequested: person.skillsOffered[0] || "Your skill"
     });
-
-    alert("Your skill exchange request has been sent!");
+    showMessage("Request sent.");
   } catch (error) {
-    console.error("Could not send request:", error);
-    alert("Unable to send your request.");
+    showMessage(error.message);
   }
 }
 
-// Render a public profile or the student's own profile editor.
-function renderProfile() {
-  const profileRoot = document.getElementById("student-profile");
-  if (!profileRoot) {
-    return;
-  }
-
-  const params = new URLSearchParams(location.search);
-  let studentId = params.get("id");
-
-  if (!studentId && currentUser) {
-    studentId = currentUser.id;
-  }
-
-  if (!studentId) {
-    profileRoot.innerHTML =
-      `<div class="empty-state"><strong>Profile not found</strong>Please log in.</div>`;
-    return;
-  }
-
-  const student = findStudent(studentId);
-
-  if (!student) {
-    profileRoot.innerHTML =
-      `<div class="empty-state">
-        <strong>Profile not found</strong>
-        <a class="text-link" href="explore.html">Explore students →</a>
-      </div>`;
-    return;
-  }
-
-  let isOwnProfile = false;
-  if (currentUser && currentUser.id === student.id) {
-    isOwnProfile = true;
-  }
-
-  let skillHTML = "";
-
-  if (isOwnProfile) {
-    skillHTML =
-      `<form id="profile-edit-form" class="form-stack">
-        <label>Full name
-          <input name="name" type="text" value="${escapeHTML(student.name)}" required>
-        </label>
-        <label>About me
-          <textarea name="bio" rows="4">${escapeHTML(student.bio || "")}</textarea>
-        </label>
-        <label>Skills I can teach
-          <input name="skillsOffered" type="text" value="${escapeHTML((student.skillsOffered || []).join(", "))}">
-        </label>
-        <label>Skills I want to learn
-          <input name="skillsWanted" type="text" value="${escapeHTML((student.skillsWanted || []).join(", "))}">
-        </label>
-        <p class="form-message" id="profile-message" role="status"></p>
-        <button class="button button-primary" type="submit">Save profile</button>
-      </form>`;
-  } else {
-    let offeredHTML = "";
-    let wantedHTML = "";
-
-    for (const skill of student.skillsOffered || []) {
-      offeredHTML += `<span class="skill-tag">${escapeHTML(skill)}</span>`;
-    }
-
-    for (const skill of student.skillsWanted || []) {
-      wantedHTML += `<span class="skill-tag learning">${escapeHTML(skill)}</span>`;
-    }
-
-    skillHTML =
-      `<div class="profile-skills">
-        <h2>Skills I can teach</h2>
-        <div class="tag-list">${offeredHTML || "<span class='muted'>Not added yet</span>"}</div>
-      </div>
-      <div class="profile-skills">
-        <h2>Skills I want to learn</h2>
-        <div class="tag-list">${wantedHTML || "<span class='muted'>Not added yet</span>"}</div>
-      </div>`;
-  }
-
-  let asideHTML =
-    `<button class="button button-primary" id="profile-connect" type="button">
-      Request Swap →
-    </button>`;
-
-  if (isOwnProfile) {
-    asideHTML =
-      `<a class="button button-secondary" href="dashboard.html">Go to dashboard</a>`;
-  }
-
-  profileRoot.innerHTML =
-    `<div class="profile-detail-head">
-      ${createAvatar(student)}
-      <div>
-        <span class="eyebrow">SKILLVANTA STUDENT</span>
-        <h1>${escapeHTML(student.name)}</h1>
-        <p>${escapeHTML(student.college || "Student")} · ${escapeHTML(student.level || "Student")}</p>
-        <span class="online-badge">Open to learning together</span>
-      </div>
-    </div>
-    <div class="profile-detail-body">
-      <div>
-        <h2>A little about me</h2>
-        <p>${escapeHTML(student.bio || "A student ready to share skills and learn something new.")}</p>
-        ${isOwnProfile ? "<h2>Edit your profile</h2>" : ""}
-        ${skillHTML}
-      </div>
-      <aside>
-        <div class="panel" style="background:#faf9ff">
-          <span class="eyebrow">MAKE IT A TWO-WAY THING</span>
-          <h2 style="margin:8px 0;font:700 16px Manrope">
-            ${isOwnProfile ? "Your learning profile" : "Learn together"}
-          </h2>
-          ${asideHTML}
-          <p class="profile-note">No money involved. Just shared curiosity.</p>
-        </div>
-      </aside>
-    </div>`;
-
-  const connectButton = document.getElementById("profile-connect");
-  if (connectButton) {
-    connectButton.addEventListener("click", function requestFromProfile() {
-      sendRequest(student.id);
+async function loadRequests() {
+  try {
+    let list = await api("/requests");
+    received = list.filter(function (item) {
+      return item.receiverId === auth.currentUser.uid;
     });
+    sent = list.filter(function (item) {
+      return item.senderId === auth.currentUser.uid;
+    });
+  } catch (error) {
+    console.error(error);
+    received = [];
+    sent = [];
   }
+  showRequests();
+  showDashboard();
 }
 
-// Render the dashboard skill lists.
-function renderSkillList(fieldName, containerId, learning) {
-  const container = document.getElementById(containerId);
-  if (!container || !currentUser) {
-    return;
-  }
+function showRequests() {
+  let left = find("received-requests");
+  let right = find("sent-requests");
+  if (!left || !right) return;
 
-  const skills = currentUser[fieldName] || [];
+  left.innerHTML = received.map(function (item) {
+    return requestCard(item, true);
+  }).join("") || "<p>No received requests.</p>";
 
-  if (skills.length === 0) {
-    container.innerHTML = "<span class='muted' style='font-size:11px'>No skills added yet.</span>";
-  } else {
-    let html = "";
+  right.innerHTML = sent.map(function (item) {
+    return requestCard(item, false);
+  }).join("") || "<p>No sent requests.</p>";
 
-    for (let index = 0; index < skills.length; index++) {
-      html +=
-        `<span class="skill-tag ${learning ? "learning" : ""}">
-          ${escapeHTML(skills[index])}
-          <button class="remove-tag" data-field="${fieldName}" data-index="${index}" type="button">×</button>
-        </span>`;
-    }
+  find("received-count").textContent =
+    received.filter(function (item) { return item.status === "pending"; }).length;
+  find("sent-count").textContent = sent.length;
 
-    container.innerHTML = html;
-  }
-
-  const buttons = container.querySelectorAll(".remove-tag");
-  for (const button of buttons) {
-    button.addEventListener("click", function removeSkill() {
-      const field = button.dataset.field;
-      const index = Number(button.dataset.index);
-      const oldSkills = currentUser[field] || [];
-      const newSkills = [];
-
-      for (let skillIndex = 0; skillIndex < oldSkills.length; skillIndex++) {
-        if (skillIndex !== index) {
-          newSkills.push(oldSkills[skillIndex]);
-        }
+  document.querySelectorAll("[data-status]").forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        await api("/requests/" + button.dataset.id, "PUT", {
+          status: button.dataset.status
+        });
+        await loadRequests();
+      } catch (error) {
+        showMessage(error.message);
       }
-
-      updateSkill(field, newSkills);
-    });
-  }
-}
-
-// Render dashboard recommendations.
-function renderRecommendations() {
-  const recommendationContainer = document.getElementById("recommended-students");
-  if (!recommendationContainer || !currentUser) {
-    return;
-  }
-
-  const wanted = currentUser.skillsWanted || [];
-  const wantedLower = [];
-
-  for (const skill of wanted) {
-    wantedLower.push(skill.toLowerCase());
-  }
-
-  const ranked = [];
-
-  for (const student of students) {
-    if (student.id === currentUser.id) {
-      continue;
-    }
-
-    let score = 0;
-    const offered = student.skillsOffered || [];
-
-    for (const skill of offered) {
-      if (wantedLower.includes(skill.toLowerCase())) {
-        score++;
-      }
-    }
-
-    ranked.push({
-      student: student,
-      score: score
-    });
-  }
-
-  ranked.sort(function compareScores(first, second) {
-    return second.score - first.score;
+    };
   });
 
-  if (ranked.length === 0) {
-    recommendationContainer.innerHTML = "<div class='empty-state'>No recommendations yet.</div>";
-    return;
-  }
-
-  let html = "";
-
-  for (let index = 0; index < ranked.length && index < 3; index++) {
-    const student = ranked[index].student;
-    const offered = student.skillsOffered || [];
-
-    html +=
-      `<div class="mini-student">
-        ${createAvatar(student)}
-        <div class="mini-student-info">
-          <strong>${escapeHTML(student.name)}</strong>
-          <small>Can teach ${escapeHTML(offered.slice(0, 2).join(", "))}</small>
-        </div>
-        <a class="mini-action" href="profile.html?id=${encodeURIComponent(student.id)}">View</a>
-      </div>`;
-  }
-
-  recommendationContainer.innerHTML = html;
-}
-
-// Render dashboard profile, skills and request summary.
-function renderDashboard() {
-  if (pageName !== "dashboard" || !currentUser) {
-    return;
-  }
-
-  const heading = document.getElementById("welcome-heading");
-  if (heading) {
-    heading.textContent = `Welcome back, ${(currentUser.name || "Student").split(" ")[0]}!`;
-  }
-
-  const summary = document.getElementById("dashboard-profile");
-  if (summary) {
-    summary.innerHTML =
-      `<div class="dashboard-user">
-        ${createAvatar(currentUser)}
-        <div>
-          <h2>${escapeHTML(currentUser.name)}</h2>
-          <p>${escapeHTML(currentUser.college || "Student")}</p>
-        </div>
-      </div>`;
-  }
-
-  renderSkillList("skillsOffered", "teach-skills", false);
-  renderSkillList("skillsWanted", "learn-skills", true);
-
-  const teachButton = document.getElementById("add-teach-skill");
-  if (teachButton) {
-    teachButton.onclick = async function addTeachingSkill() {
-      const value = prompt("What skill would you like to add?");
-      if (value && value.trim()) {
-        const newSkills = (currentUser.skillsOffered || []).slice();
-        const newSkill = value.trim();
-        let alreadyExists = false;
-
-        for (const skill of newSkills) {
-          if (skill.toLowerCase() === newSkill.toLowerCase()) {
-            alreadyExists = true;
-          }
-        }
-
-        if (!alreadyExists) {
-          newSkills.push(newSkill);
-          await updateSkill("skillsOffered", newSkills);
-        }
+  document.querySelectorAll("[data-delete]").forEach(function (button) {
+    button.onclick = async function () {
+      try {
+        await api("/requests/" + button.dataset.delete, "DELETE");
+        await loadRequests();
+      } catch (error) {
+        showMessage(error.message);
       }
     };
-  }
-
-  const learnButton = document.getElementById("add-learn-skill");
-  if (learnButton) {
-    learnButton.onclick = async function addWantedSkill() {
-      const value = prompt("What skill would you like to learn?");
-      if (value && value.trim()) {
-        const newSkills = (currentUser.skillsWanted || []).slice();
-        const newSkill = value.trim();
-        let alreadyExists = false;
-
-        for (const skill of newSkills) {
-          if (skill.toLowerCase() === newSkill.toLowerCase()) {
-            alreadyExists = true;
-          }
-        }
-
-        if (!alreadyExists) {
-          newSkills.push(newSkill);
-          await updateSkill("skillsWanted", newSkills);
-        }
-      }
-    };
-  }
-
-  let acceptedCount = 0;
-  let pendingCount = 0;
-  let pendingHTML = "";
-
-  for (const request of receivedRequests) {
-    if (request.status === "accepted") {
-      acceptedCount++;
-    }
-
-    if (request.status === "pending" && pendingCount < 3) {
-      pendingHTML +=
-        `<div class="pending-item">
-          ${createAvatar({ name: request.senderName })}
-          <div class="pending-item-copy">
-            <strong>${escapeHTML(request.senderName)}</strong>
-            <small>Wants to exchange skills</small>
-          </div>
-          <a class="mini-action" href="requests.html">Respond</a>
-        </div>`;
-      pendingCount++;
-    }
-  }
-
-  for (const request of sentRequests) {
-    if (request.status === "accepted") {
-      acceptedCount++;
-    }
-  }
-
-  const connectionCount = document.getElementById("connection-count");
-  if (connectionCount) {
-    connectionCount.textContent = acceptedCount;
-  }
-
-  const pendingContainer = document.getElementById("dashboard-requests");
-  if (pendingContainer) {
-    if (pendingHTML) {
-      pendingContainer.innerHTML = pendingHTML;
-    } else {
-      pendingContainer.innerHTML =
-        `<div class="empty-state"><strong>You're all caught up</strong>New requests will show up here.</div>`;
-    }
-  }
-
-  renderRecommendations();
-}
-
-// Convert a request timestamp for display.
-function getRequestDate(request) {
-  let date;
-
-  if (request.timestamp && typeof request.timestamp.toDate === "function") {
-    date = request.timestamp.toDate();
-  } else {
-    date = new Date(request.timestamp || 0);
-  }
-
-  if (Number.isNaN(date.getTime())) {
-    return "";
-  }
-
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric"
   });
 }
 
-// Create one received or sent request card.
-function createRequestCard(request, incoming) {
-  const status = request.status || "pending";
-  const statusLabel = status[0].toUpperCase() + status.slice(1);
-  let personName = request.receiverName;
-  let person = findStudent(request.receiverId);
-
-  if (incoming) {
-    personName = request.senderName;
-    person = findStudent(request.senderId);
-  }
-
-  if (!person) {
-    person = { name: personName || "Student" };
-  }
-
+function requestCard(item, isReceived) {
+  let name = isReceived ? item.senderName : item.receiverName;
   let actions = "";
 
-  if (incoming && status === "pending") {
-    actions =
-      `<div class="request-actions">
-        <button class="accept-button" data-action="accepted" data-id="${escapeHTML(request.id)}">Accept</button>
-        <button class="reject-button" data-action="rejected" data-id="${escapeHTML(request.id)}">Reject</button>
-      </div>`;
-  } else if (!incoming) {
-    actions =
-      `<div class="request-actions">
-        <button class="reject-button" data-delete-id="${escapeHTML(request.id)}">Cancel / Delete</button>
-      </div>`;
+  if (isReceived && item.status === "pending") {
+    actions = `
+      <button data-status="accepted" data-id="${item.id}">Accept</button>
+      <button data-status="rejected" data-id="${item.id}">Reject</button>`;
+  } else if (!isReceived) {
+    actions = `<button data-delete="${item.id}">Delete</button>`;
   }
 
   return `
     <article class="request-card">
-      <div class="request-card-head">
-        ${createAvatar(person)}
-        <div class="request-copy">
-          <strong>${escapeHTML(person.name)}</strong>
-          <small>${escapeHTML(person.college || "Student")}</small>
-        </div>
-        <span class="status-pill ${escapeHTML(status)}">${escapeHTML(statusLabel)}</span>
-      </div>
-      <p class="request-message">
-        ${escapeHTML(request.skillOffered || "A skill")} ↔ ${escapeHTML(request.skillRequested || "a skill")}
-      </p>
+      <strong>${escapeText(name)}</strong>
+      <p>${escapeText(item.skillOffered)} ↔ ${escapeText(item.skillRequested)}</p>
+      <p>Status: ${escapeText(item.status)}</p>
       ${actions}
-      <p class="request-date">${escapeHTML(getRequestDate(request))}</p>
     </article>`;
 }
 
-// Load sent and received requests.
-async function loadRequests() {
-  if (!auth.currentUser) {
+// Profile page
+function showProfile() {
+  let box = find("student-profile");
+  if (!box) return;
+
+  let id = new URLSearchParams(location.search).get("id");
+  if (!id) id = user ? user.id : null;
+  let person = students.find(function (item) { return item.id === id; });
+
+  if (!person) {
+    box.innerHTML = "<p>Profile not found.</p>";
     return;
   }
+
+  let own = person.id === auth.currentUser.uid;
+  let content = "";
+
+  if (own) {
+    content = `
+      <form id="profile-form">
+        <label>Name<input name="name" value="${escapeText(person.name)}" required></label>
+        <label>College<input name="college" value="${escapeText(person.college || "")}"></label>
+        <label>About<textarea name="bio">${escapeText(person.bio || "")}</textarea></label>
+        <label>Teach (comma separated)<input name="teach" value="${(person.skillsOffered || []).join(", ")}"></label>
+        <label>Learn (comma separated)<input name="learn" value="${(person.skillsWanted || []).join(", ")}"></label>
+        <button type="submit">Save profile</button>
+      </form>
+      <p id="profile-message"></p>`;
+  } else {
+    content = `
+      <p><b>College:</b> ${escapeText(person.college || "Student")}</p>
+      <p><b>About:</b> ${escapeText(person.bio || "No details")}</p>
+      <p><b>Can teach:</b> ${(person.skillsOffered || []).join(", ") || "None"}</p>
+      <p><b>Wants:</b> ${(person.skillsWanted || []).join(", ") || "None"}</p>
+      <button id="profile-request">Send request</button>`;
+  }
+
+  box.innerHTML = `
+    <h1>${escapeText(person.name)}</h1>
+    ${content}`;
+
+  if (own) {
+    find("profile-form").onsubmit = saveProfile;
+  } else {
+    find("profile-request").onclick = function () {
+      sendRequest(person.id);
+    };
+  }
+}
+
+async function saveProfile(event) {
+  event.preventDefault();
+  let data = new FormData(event.target);
+  let updates = {
+    name: data.get("name").trim(),
+    college: data.get("college").trim(),
+    bio: data.get("bio").trim(),
+    skillsOffered: skills(data.get("teach")),
+    skillsWanted: skills(data.get("learn"))
+  };
 
   try {
-    const requests = await apiFetch("/requests");
-    receivedRequests = [];
-    sentRequests = [];
-
-    for (const request of requests) {
-      if (request.receiverId === auth.currentUser.uid) {
-        receivedRequests.push(request);
-      }
-
-      if (request.senderId === auth.currentUser.uid) {
-        sentRequests.push(request);
-      }
-    }
-
-    renderDashboard();
-    renderRequests();
+    user = await api("/users/" + user.id, "PUT", updates);
+    user.id = user.uid;
+    find("profile-message").textContent = "Profile saved.";
   } catch (error) {
-    console.error("Could not load requests:", error);
-
-    const received = document.getElementById("received-requests");
-    const pending = document.getElementById("dashboard-requests");
-    const message =
-      "<div class='empty-state'>Unable to load requests. Please refresh and try again.</div>";
-
-    if (received) {
-      received.innerHTML = message;
-    }
-
-    if (pending) {
-      pending.innerHTML = message;
-    }
+    find("profile-message").textContent = error.message;
   }
 }
 
-// Render received and sent request lists.
-function renderRequests() {
-  const receivedRoot = document.getElementById("received-requests");
-  const sentRoot = document.getElementById("sent-requests");
+// Dashboard
+function showDashboard() {
+  if (page !== "dashboard") return;
 
-  if (!receivedRoot || !sentRoot) {
-    return;
+  if (find("welcome-heading")) {
+    find("welcome-heading").textContent = "Welcome, " + (user.name || "Student");
+  }
+  if (find("dashboard-profile")) {
+    find("dashboard-profile").innerHTML = `
+      <h2>${escapeText(user.name)}</h2>
+      <p>${escapeText(user.college || "Student")}</p>`;
   }
 
-  let pendingCount = 0;
-  let receivedHTML = "";
+  find("teach-skills").innerHTML = (user.skillsOffered || []).join(", ") || "None";
+  find("learn-skills").innerHTML = (user.skillsWanted || []).join(", ") || "None";
 
-  for (const request of receivedRequests) {
-    if (request.status === "pending") {
-      pendingCount++;
-    }
+  let accepted = received.concat(sent).filter(function (item) {
+    return item.status === "accepted";
+  }).length;
+  find("connection-count").textContent = accepted;
 
-    receivedHTML += createRequestCard(request, true);
-  }
-
-  let sentHTML = "";
-
-  for (const request of sentRequests) {
-    sentHTML += createRequestCard(request, false);
-  }
-
-  receivedRoot.innerHTML = receivedHTML ||
-    "<div class='empty-state'><strong>No requests just yet</strong></div>";
-  sentRoot.innerHTML = sentHTML ||
-    "<div class='empty-state'><strong>No sent requests</strong></div>";
-
-  const receivedCount = document.getElementById("received-count");
-  if (receivedCount) {
-    receivedCount.textContent = pendingCount;
-  }
-
-  const sentCount = document.getElementById("sent-count");
-  if (sentCount) {
-    sentCount.textContent = sentRequests.length;
-  }
-
-  const actionButtons = receivedRoot.querySelectorAll("[data-action]");
-  for (const button of actionButtons) {
-    button.addEventListener("click", async function updateRequestStatus() {
-      const requestId = button.dataset.id;
-      const status = button.dataset.action;
-
-      try {
-        await apiFetch(`/requests/${encodeURIComponent(requestId)}`, {
-          method: "PUT",
-          body: JSON.stringify({ status: status })
-        });
-        await loadRequests();
-      } catch (error) {
-        console.error("Could not update request:", error);
-        alert("Unable to update this request.");
-      }
-    });
-  }
-
-  const deleteButtons = sentRoot.querySelectorAll("[data-delete-id]");
-  for (const button of deleteButtons) {
-    button.addEventListener("click", async function deleteRequest() {
-      const requestId = button.dataset.deleteId;
-
-      try {
-        await apiFetch(`/requests/${encodeURIComponent(requestId)}`, {
-          method: "DELETE"
-        });
-        await loadRequests();
-      } catch (error) {
-        console.error("Could not delete request:", error);
-        alert("Unable to delete this request.");
-      }
-    });
-  }
-}
-
-// Render the correct content for the open page.
-function renderCurrentPage() {
-  if (pageName === "explore") {
-    renderExplore();
-  }
-
-  if (pageName === "profile") {
-    renderProfile();
-  }
-
-  if (pageName === "dashboard") {
-    renderDashboard();
-  }
-
-  if (pageName === "requests") {
-    renderRequests();
-  }
-}
-
-// Handle signup, login and profile forms.
-function setupForms() {
-  const loginForm = document.getElementById("login-form");
-  if (loginForm) {
-    loginForm.addEventListener("submit", function submitLogin(event) {
-      event.preventDefault();
-      loginStudent(loginForm);
-    });
-  }
-
-  const signupForm = document.getElementById("signup-form");
-  if (signupForm) {
-    signupForm.addEventListener("submit", function submitSignup(event) {
-      event.preventDefault();
-      signupStudent(signupForm);
-    });
-  }
-
-  document.addEventListener("submit", function submitProfile(event) {
-    const form = event.target;
-
-    if (form instanceof HTMLFormElement && form.id === "profile-edit-form") {
-      event.preventDefault();
-      saveProfile(form);
-    }
+  let pending = received.filter(function (item) {
+    return item.status === "pending";
   });
+  find("dashboard-requests").innerHTML = pending.map(function (item) {
+    return `<p>${escapeText(item.senderName)} wants to exchange skills.</p>`;
+  }).join("") || "<p>No pending requests.</p>";
 }
 
-renderFooter();
-renderHeader();
-setupForms();
-setupExploreFilters();
+async function updateSkills(field, text) {
+  let newList = skills(text);
+  try {
+    user = await api("/users/" + user.id, "PUT", { [field]: newList });
+    user.id = user.uid;
+    showDashboard();
+  } catch (error) {
+    showMessage(error.message);
+  }
+}
 
-// Run when Firebase detects login or logout.
-onAuthStateChanged(auth, async function checkAuthentication(firebaseUser) {
+// Local JSON file handling
+function setupFiles() {
+  if (find("export-profile")) {
+    find("export-profile").onclick = function () {
+      let data = JSON.stringify({
+        name: user.name,
+        college: user.college,
+        bio: user.bio,
+        skillsOffered: user.skillsOffered,
+        skillsWanted: user.skillsWanted
+      }, null, 2);
+      let link = document.createElement("a");
+      link.href = URL.createObjectURL(new Blob([data]));
+      link.download = "profile.json";
+      link.click();
+    };
+  }
+
+  if (find("import-profile")) {
+    find("import-profile").onchange = function () {
+      let file = this.files[0];
+      if (!file) return;
+      let reader = new FileReader();
+      reader.onload = async function () {
+        try {
+          let data = JSON.parse(reader.result);
+          await api("/users/" + user.id, "PUT", {
+            name: data.name || "",
+            college: data.college || "",
+            bio: data.bio || "",
+            skillsOffered: data.skillsOffered || [],
+            skillsWanted: data.skillsWanted || []
+          });
+          showMessage("Profile imported.");
+          location.reload();
+        } catch (error) {
+          showMessage("Could not read profile file.");
+        }
+      };
+      reader.readAsText(file);
+    };
+  }
+
+  if (find("cloud-upload")) {
+    find("cloud-upload").onclick = async function () {
+      let file = find("cloud-file").files[0];
+      if (!file) return showMessage("Choose a file.");
+
+      try {
+        let fileRef = ref(storage, "files/" + auth.currentUser.uid + "/" + file.name);
+        await uploadBytes(fileRef, file);
+        let url = await getDownloadURL(fileRef);
+        find("cloud-download").href = url;
+        find("cloud-download").hidden = false;
+        find("file-message").textContent = "File uploaded.";
+      } catch (error) {
+        find("file-message").textContent = "Cloud upload failed.";
+      }
+    };
+  }
+
+  if (find("delete-account")) {
+    find("delete-account").onclick = async function () {
+      if (!confirm("Delete account and requests?")) return;
+      try {
+        await api("/users/" + user.id, "DELETE");
+        await signOut(auth);
+        location.href = "index.html";
+      } catch (error) {
+        showMessage(error.message);
+      }
+    };
+  }
+}
+
+// Three simple external APIs
+async function setupApis() {
+  try {
+    let answer = await fetch("https://api.adviceslip.com/advice");
+    let data = await answer.json();
+    if (find("advice-result")) {
+      find("advice-result").textContent = data.slip.advice;
+    }
+  } catch (error) {
+    if (find("advice-result")) {
+      find("advice-result").textContent = "Advice unavailable.";
+    }
+  }
+
+  if (find("country-button")) {
+    find("country-button").onclick = async function () {
+      let name = find("country-name").value;
+      try {
+        let answer = await fetch(
+          "https://restcountries.com/v3.1/name/" + encodeURIComponent(name)
+        );
+        let data = await answer.json();
+        find("country-result").textContent =
+          data[0].name.common + ", capital " +
+          (data[0].capital ? data[0].capital[0] : "Unknown");
+      } catch (error) {
+        find("country-result").textContent = "Country not found.";
+      }
+    };
+  }
+
+  if (find("weather-button")) {
+    find("weather-button").onclick = async function () {
+      let city = find("city-name").value;
+      try {
+        let placeAnswer = await fetch(
+          "https://geocoding-api.open-meteo.com/v1/search?name=" +
+          encodeURIComponent(city) + "&count=1"
+        );
+        let placeData = await placeAnswer.json();
+        let place = placeData.results[0];
+        let weatherAnswer = await fetch(
+          "https://api.open-meteo.com/v1/forecast?latitude=" +
+          place.latitude + "&longitude=" + place.longitude +
+          "&current=temperature_2m"
+        );
+        let weatherData = await weatherAnswer.json();
+        find("weather-result").textContent =
+          place.name + ": " + weatherData.current.temperature_2m + " C";
+      } catch (error) {
+        find("weather-result").textContent = "Weather not found.";
+      }
+    };
+  }
+}
+
+// Forms
+if (find("login-form")) {
+  find("login-form").onsubmit = function (event) {
+    event.preventDefault();
+    login(event.target);
+  };
+}
+
+if (find("signup-form")) {
+  find("signup-form").onsubmit = function (event) {
+    event.preventDefault();
+    signup(event.target);
+  };
+}
+
+if (find("add-teach-skill")) {
+  find("add-teach-skill").onclick = async function () {
+    let name = prompt("Skill to teach?");
+    if (name) updateSkills("skillsOffered", (user.skillsOffered || []).concat(name).join(","));
+  };
+}
+
+if (find("add-learn-skill")) {
+  find("add-learn-skill").onclick = async function () {
+    let name = prompt("Skill to learn?");
+    if (name) updateSkills("skillsWanted", (user.skillsWanted || []).concat(name).join(","));
+  };
+}
+
+// Start the app
+showHeader();
+showFooter();
+makeFilters();
+setupFiles();
+setupApis();
+showSetupStatus();
+
+onAuthStateChanged(auth, async function (firebaseUser) {
   if (!firebaseUser) {
-    currentUser = null;
-    students = [];
-    receivedRequests = [];
-    sentRequests = [];
-    renderHeader();
-
-    if (protectedPages.includes(pageName)) {
+    user = null;
+    if (["dashboard", "explore", "profile", "requests"].includes(page)) {
       location.href = "login.html";
     }
-
+    showHeader();
     return;
   }
 
-  currentUser = {
-    uid: firebaseUser.uid,
+  user = {
     id: firebaseUser.uid,
-    name: firebaseUser.displayName || firebaseUser.email || "Student",
-    email: firebaseUser.email || "",
+    uid: firebaseUser.uid,
+    name: firebaseUser.email,
     skillsOffered: [],
     skillsWanted: []
   };
@@ -1305,13 +702,13 @@ onAuthStateChanged(auth, async function checkAuthentication(firebaseUser) {
   try {
     await loadUsers();
   } catch (error) {
-    console.error("Could not load student profiles:", error);
+    console.error(error);
   }
 
-  renderHeader();
-  renderCurrentPage();
-
-  if (pageName === "dashboard" || pageName === "requests") {
+  showHeader();
+  if (page === "explore") showExplore();
+  if (page === "profile") showProfile();
+  if (page === "dashboard" || page === "requests") {
     await loadRequests();
   }
 });

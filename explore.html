@@ -1,9 +1,22 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Explore skills — SkillVanta</title><link rel="stylesheet" href="style.css"><script type="module" src="app.js"></script>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Explore - SkillVanta</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js?v=20261208b"></script>
 </head>
-<body data-page="explore"><div id="site-header"></div><main class="container app-page">
-  <section class="page-intro"><div><span class="eyebrow">STUDENT DIRECTORY</span><h1>Explore skills</h1><p class="muted">Search student profiles by name, college, or skill.</p></div><span class="intro-decoration">⌕</span></section>
-  <section class="explore-toolbar"><label class="search-box"><span aria-hidden="true">⌕</span><input id="student-search" type="search" placeholder="Search students or skills..." aria-label="Search students or skills"><kbd>/</kbd></label><div class="filter-row" id="category-filters" aria-label="Filter by category"></div></section>
-  <div class="results-heading"><h2>Students to learn with</h2><span id="results-count" class="muted"></span></div>
-  <section id="student-grid" class="student-grid" aria-live="polite"></section>
-</main><div id="site-footer"></div></body></html>
+<body data-page="explore">
+  <div id="site-header"></div>
+  <main class="container">
+    <nav class="breadcrumb"><a href="index.html">Home</a> / Explore</nav>
+    <h1>Explore students</h1>
+    <input id="student-search" type="search" placeholder="Search name or skill">
+    <div id="category-filters" class="filter-row"></div>
+    <p id="results-count"></p>
+    <section id="student-grid" class="student-grid"></section>
+  </main>
+  <div id="site-footer"></div>
+</body>
+</html>

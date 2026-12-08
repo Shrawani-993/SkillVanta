@@ -1,12 +1,78 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Your dashboard — SkillVanta</title><link rel="stylesheet" href="style.css"><script type="module" src="app.js"></script>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard - SkillVanta</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js?v=20261208b"></script>
 </head>
-<body data-page="dashboard"><div id="site-header"></div><main class="container app-page">
-  <div class="dashboard-welcome"><div><span class="eyebrow">STUDENT DASHBOARD</span><h1 id="welcome-heading">Welcome back!</h1><p class="muted">Manage your skills and keep track of your learning connections.</p></div><a class="button button-primary" href="explore.html">Explore students <span>→</span></a></div>
-  <div class="dashboard-grid">
-    <section class="panel profile-summary"><div class="panel-top"><span class="eyebrow">YOUR PROFILE</span><a class="text-link" href="profile.html">View profile ↗</a></div><div id="dashboard-profile"></div><div class="profile-divider"></div><div class="skill-group"><div class="panel-top"><h3>Skills I can teach</h3><button class="icon-button" id="add-teach-skill" aria-label="Add a teaching skill">+</button></div><div id="teach-skills" class="tag-list"></div></div><div class="skill-group"><div class="panel-top"><h3>Skills I want to learn</h3><button class="icon-button" id="add-learn-skill" aria-label="Add a learning skill">+</button></div><div id="learn-skills" class="tag-list"></div></div></section>
-    <section class="panel stat-panel"><span class="eyebrow">YOUR ACTIVITY</span><div class="stat-row"><div><span class="stat-number" id="connection-count">0</span><span class="stat-label">Accepted connections</span></div><span class="stat-icon">↗</span></div><div class="stat-divider"></div><div class="stat-bottom"><span>Review your exchanges</span><a class="text-link" href="requests.html">View requests →</a></div></section>
-    <section class="panel recommendations"><div class="panel-top"><div><span class="eyebrow">BASED ON YOUR LEARNING GOALS</span><h2>Students to explore</h2></div><a class="text-link" href="explore.html">Browse all →</a></div><div id="recommended-students" class="recommendation-list"></div></section>
-    <section class="panel pending-panel"><div class="panel-top"><div><span class="eyebrow">IN YOUR INBOX</span><h2>Pending requests</h2></div><a class="text-link" href="requests.html">Open requests →</a></div><div id="dashboard-requests" class="pending-list"></div></section>
-  </div>
-</main><div id="site-footer"></div></body></html>
+<body data-page="dashboard">
+  <div id="site-header"></div>
+  <main class="container">
+    <nav class="breadcrumb"><a href="index.html">Home</a> / Dashboard</nav>
+    <h1 id="welcome-heading">Welcome</h1>
+    <p id="firebase-status"></p>
+
+    <div class="dashboard-grid">
+      <section class="panel">
+        <h2>Your profile</h2>
+        <div id="dashboard-profile"></div>
+        <p><b>Skills you teach:</b></p>
+        <div id="teach-skills"></div>
+        <button id="add-teach-skill" type="button">Add teach skill</button>
+        <p><b>Skills you learn:</b></p>
+        <div id="learn-skills"></div>
+        <button id="add-learn-skill" type="button">Add learn skill</button>
+      </section>
+
+      <section class="panel">
+        <h2>Requests</h2>
+        <p>Accepted connections: <b id="connection-count">0</b></p>
+        <div id="dashboard-requests"></div>
+        <a class="button" href="requests.html">Open requests</a>
+      </section>
+
+      <section class="panel">
+        <h2>Local JSON file</h2>
+        <button id="export-profile" type="button">Export profile</button>
+        <label for="import-profile">Import profile</label>
+        <input id="import-profile" type="file" accept=".json">
+      </section>
+
+      <section class="panel">
+        <h2>Cloud file</h2>
+        <input id="cloud-file" type="file">
+        <button id="cloud-upload" type="button">Upload</button>
+        <a id="cloud-download" hidden>Download</a>
+        <p id="file-message"></p>
+      </section>
+
+      <section class="panel">
+        <h2>Learning advice</h2>
+        <p id="advice-result">Loading...</p>
+      </section>
+
+      <section class="panel">
+        <h2>Country search</h2>
+        <input id="country-name" placeholder="India">
+        <button id="country-button" type="button">Search country</button>
+        <p id="country-result"></p>
+      </section>
+
+      <section class="panel">
+        <h2>Weather search</h2>
+        <input id="city-name" placeholder="Mumbai">
+        <button id="weather-button" type="button">Search weather</button>
+        <p id="weather-result"></p>
+      </section>
+
+      <section class="panel">
+        <h2>Account</h2>
+        <button id="delete-account" type="button">Delete account</button>
+      </section>
+    </div>
+  </main>
+  <div id="site-footer"></div>
+</body>
+</html>

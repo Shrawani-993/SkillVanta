@@ -1,485 +1,241 @@
+// Simple Express and Firebase server
 const fs = require("node:fs");
 const path = require("node:path");
 const express = require("express");
 const cors = require("cors");
 const { cert, initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
-const { FieldValue, getFirestore } = require("firebase-admin/firestore");
+const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 
-const rootDir = path.join(__dirname, "..");
-const serviceAccountPath = path.join(__dirname, "serviceAccountKey.json");
+let keyFile = path.join(__dirname, "serviceAccountKey.json");
+let db = null;
+let adminReady = false;
 
-// Stop clearly if the private Firebase Admin key is missing.
-if (!fs.existsSync(serviceAccountPath)) {
-  throw new Error(
-    "Missing backend/serviceAccountKey.json. " +
-    "Add a local Firebase Admin service-account key. Never commit it."
-  );
+if (fs.existsSync(keyFile)) {
+  initializeApp({ credential: cert(require(keyFile)) });
+  db = getFirestore();
+  adminReady = true;
 }
-
-const serviceAccount = require(serviceAccountPath);
-initializeApp({
-  credential: cert(serviceAccount)
-});
-
-const db = getFirestore();
-const app = express();
-const port = Number(process.env.PORT) || 5000;
+let app = express();
+let port = process.env.PORT || 5000;
 
 app.use(cors());
-app.use(express.json({ limit: "100kb" }));
-
-// Verify the Firebase ID token sent by the browser.
-async function authenticate(req, res, next) {
-  const authorization = req.get("authorization") || "";
-  const tokenParts = authorization.match(/^Bearer\s+(.+)$/i);
-
-  if (!tokenParts) {
-    res.status(401).json({
-      error: "A Firebase ID token is required."
-    });
-    return;
-  }
-
-  try {
-    req.authUser = await getAuth().verifyIdToken(tokenParts[1]);
-    next();
-  } catch (error) {
-    console.error("Firebase token verification failed:", error);
-    res.status(401).json({
-      error: "The Firebase ID token is invalid or expired."
-    });
-  }
-}
-
-app.use("/api", authenticate);
-
-// Convert a Firestore request document into a browser-friendly JSON object.
-function serializeRequest(snapshot) {
-  const request = snapshot.data();
-  let timestamp = null;
-
-  if (request.timestamp && typeof request.timestamp.toDate === "function") {
-    timestamp = request.timestamp.toDate().toISOString();
-  } else if (request.timestamp) {
-    timestamp = request.timestamp;
-  }
-
-  return {
-    ...request,
-    id: snapshot.id,
-    timestamp: timestamp
-  };
-}
-
-// Retrieve all student profiles from Firestore.
-app.get("/api/users", async function getUsers(req, res) {
-  try {
-    const snapshot = await db.collection("users").get();
-    const users = [];
-
-    for (const userDocument of snapshot.docs) {
-      users.push({
-        ...userDocument.data(),
-        uid: userDocument.id
-      });
-    }
-
-    res.json(users);
-  } catch (error) {
-    console.error("Failed to fetch users:", error);
-    res.status(500).json({
-      error: "Failed to fetch users."
-    });
-  }
+app.use(express.json());
+app.use(function (req, res, next) {
+  res.set("Cache-Control", "no-store");
+  next();
 });
 
-// Return the allowed profile fields that were included in the request.
-function getProfileUpdates(body) {
-  const allowedFields = [
-    "name",
-    "college",
-    "bio",
-    "skillsOffered",
-    "skillsWanted"
-  ];
-
-  const updates = {};
-
-  if (!body || typeof body !== "object") {
-    return updates;
-  }
-
-  for (const field of allowedFields) {
-    if (Object.prototype.hasOwnProperty.call(body, field)) {
-      updates[field] = body[field];
-    }
-  }
-
-  return updates;
-}
-
-// Check profile field types before writing to Firestore.
-function profileUpdatesAreValid(updates) {
-  if ("name" in updates && typeof updates.name !== "string") {
-    return false;
-  }
-
-  if ("college" in updates && typeof updates.college !== "string") {
-    return false;
-  }
-
-  if ("bio" in updates && typeof updates.bio !== "string") {
-    return false;
-  }
-
-  if ("skillsOffered" in updates) {
-    if (!Array.isArray(updates.skillsOffered)) {
-      return false;
-    }
-
-    for (const skill of updates.skillsOffered) {
-      if (typeof skill !== "string") {
-        return false;
-      }
-    }
-  }
-
-  if ("skillsWanted" in updates) {
-    if (!Array.isArray(updates.skillsWanted)) {
-      return false;
-    }
-
-    for (const skill of updates.skillsWanted) {
-      if (typeof skill !== "string") {
-        return false;
-      }
-    }
-  }
-
-  if ("name" in updates && !updates.name.trim()) {
-    return false;
-  }
-
-  return true;
-}
-
-// Update only the profile of the logged-in student.
-app.put("/api/users/:id", async function updateUser(req, res) {
-  if (req.params.id !== req.authUser.uid) {
-    res.status(403).json({
-      error: "You may only update your own profile."
-    });
-    return;
-  }
-
-  const updates = getProfileUpdates(req.body);
-
-  if (Object.keys(updates).length === 0) {
-    res.status(400).json({
-      error: "Provide at least one profile field to update."
-    });
-    return;
-  }
-
-  if (!profileUpdatesAreValid(updates)) {
-    res.status(400).json({
-      error: "Profile fields have invalid types."
-    });
-    return;
-  }
-
-  try {
-    const userReference = db.collection("users").doc(req.params.id);
-    const existingUser = await userReference.get();
-
-    if (!existingUser.exists) {
-      res.status(404).json({
-        error: "User profile not found."
-      });
-      return;
-    }
-
-    await userReference.update(updates);
-
-    res.json({
-      ...existingUser.data(),
-      ...updates,
-      uid: req.params.id
-    });
-  } catch (error) {
-    console.error("Failed to update user profile:", error);
-    res.status(500).json({
-      error: "Failed to update user profile."
-    });
-  }
-});
-
-// Check every required text field in a skill request.
-function requestFieldsAreValid(body) {
-  const fieldNames = [
-    "senderId",
-    "senderName",
-    "receiverId",
-    "receiverName",
-    "skillOffered",
-    "skillRequested"
-  ];
-
-  for (const fieldName of fieldNames) {
-    if (!body[fieldName]) {
-      return false;
-    }
-
-    if (typeof body[fieldName] !== "string") {
-      return false;
-    }
-
-    if (!body[fieldName].trim()) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
-// Create a pending skill-exchange request in Firestore.
-app.post("/api/requests", async function createRequest(req, res) {
-  const body = req.body || {};
-
-  if (!requestFieldsAreValid(body)) {
-    res.status(400).json({
-      error: "All sender, receiver, and skill fields are required."
-    });
-    return;
-  }
-
-  if (body.senderId !== req.authUser.uid) {
-    res.status(403).json({
-      error: "The sender must be the authenticated user."
-    });
-    return;
-  }
-
-  if (body.senderId === body.receiverId) {
-    res.status(400).json({
-      error: "You cannot send a request to yourself."
-    });
-    return;
-  }
-
-  try {
-    const request = {
-      senderId: body.senderId,
-      senderName: body.senderName,
-      receiverId: body.receiverId,
-      receiverName: body.receiverName,
-      skillOffered: body.skillOffered,
-      skillRequested: body.skillRequested,
-      status: "pending",
-      timestamp: FieldValue.serverTimestamp()
-    };
-
-    const requestReference =
-      await db.collection("requests").add(request);
-
-    res.status(201).json({
-      id: requestReference.id,
-      senderId: request.senderId,
-      senderName: request.senderName,
-      receiverId: request.receiverId,
-      receiverName: request.receiverName,
-      skillOffered: request.skillOffered,
-      skillRequested: request.skillRequested,
-      status: request.status,
-      timestamp: new Date().toISOString()
-    });
-  } catch (error) {
-    console.error("Failed to create request:", error);
-    res.status(500).json({
-      error: "Failed to create request."
-    });
-  }
-});
-
-// Retrieve sent and received requests for the logged-in student.
-app.get("/api/requests", async function getRequests(req, res) {
-  try {
-    const requestCollection = db.collection("requests");
-    const sentQuery = requestCollection
-      .where("senderId", "==", req.authUser.uid)
-      .get();
-    const receivedQuery = requestCollection
-      .where("receiverId", "==", req.authUser.uid)
-      .get();
-
-    const queryResults = await Promise.all([sentQuery, receivedQuery]);
-    const sentRequests = queryResults[0];
-    const receivedRequests = queryResults[1];
-    const requestMap = new Map();
-
-    for (const snapshot of sentRequests.docs) {
-      requestMap.set(snapshot.id, serializeRequest(snapshot));
-    }
-
-    for (const snapshot of receivedRequests.docs) {
-      requestMap.set(snapshot.id, serializeRequest(snapshot));
-    }
-
-    res.json(Array.from(requestMap.values()));
-  } catch (error) {
-    console.error("Failed to fetch requests:", error);
-    res.status(500).json({
-      error: "Failed to fetch requests."
-    });
-  }
-});
-
-// Accept or reject a request only if the logged-in student is the receiver.
-app.put("/api/requests/:id", async function updateRequest(req, res) {
-  const status = req.body && req.body.status;
-
-  if (status !== "accepted" && status !== "rejected") {
-    res.status(400).json({
-      error: "Status must be 'accepted' or 'rejected'."
-    });
-    return;
-  }
-
-  try {
-    const requestReference =
-      db.collection("requests").doc(req.params.id);
-    const snapshot = await requestReference.get();
-
-    if (!snapshot.exists) {
-      res.status(404).json({
-        error: "Request not found."
-      });
-      return;
-    }
-
-    const request = snapshot.data();
-
-    if (request.receiverId !== req.authUser.uid) {
-      res.status(403).json({
-        error: "Only the request recipient may respond."
-      });
-      return;
-    }
-
-    await requestReference.update({ status: status });
-
-    res.json({
-      ...serializeRequest(snapshot),
-      status: status
-    });
-  } catch (error) {
-    console.error("Failed to update request:", error);
-    res.status(500).json({
-      error: "Failed to update request."
-    });
-  }
-});
-
-// Delete a request if the logged-in student is a sender or receiver.
-app.delete("/api/requests/:id", async function deleteRequest(req, res) {
-  try {
-    const requestReference =
-      db.collection("requests").doc(req.params.id);
-    const snapshot = await requestReference.get();
-
-    if (!snapshot.exists) {
-      res.status(404).json({
-        error: "Request not found."
-      });
-      return;
-    }
-
-    const request = snapshot.data();
-    const isSender = request.senderId === req.authUser.uid;
-    const isReceiver = request.receiverId === req.authUser.uid;
-
-    if (!isSender && !isReceiver) {
-      res.status(403).json({
-        error: "You are not a participant in this request."
-      });
-      return;
-    }
-
-    await requestReference.delete();
-
-    res.json({
-      id: req.params.id,
-      deleted: true
-    });
-  } catch (error) {
-    console.error("Failed to delete request:", error);
-    res.status(500).json({
-      error: "Failed to delete request."
-    });
-  }
-});
-
-app.use("/api", function apiNotFound(req, res) {
-  res.status(404).json({
-    error: "Route not found."
+app.get("/api/status", function (req, res) {
+  res.json({
+    ready: adminReady,
+    message: adminReady
+      ? "Firebase is ready."
+      : "Firebase Admin is not set up. Add backend/serviceAccountKey.json."
   });
 });
 
-// Serve the static frontend files used by the pages.
-app.get("/style.css", function serveStyles(req, res) {
-  res.sendFile(path.join(rootDir, "style.css"));
+// Check login token
+async function checkLogin(req, res, next) {
+  if (!adminReady) {
+    return res.status(503).json({
+      error: "Firebase Admin is not set up. Add backend/serviceAccountKey.json."
+    });
+  }
+  let header = req.headers.authorization || "";
+  let token = header.replace("Bearer ", "");
+  if (!token) return res.status(401).json({ error: "Please log in." });
+
+  try {
+    req.user = await getAuth().verifyIdToken(token);
+    next();
+  } catch (error) {
+    res.status(401).json({ error: "Login is invalid or expired." });
+  }
+}
+
+// Run database code and catch errors
+function simple(handler) {
+  return async function (req, res) {
+    try {
+      await handler(req, res);
+    } catch (error) {
+      console.error(error);
+      res.status(500).json({ error: "Server error." });
+    }
+  };
+}
+
+app.use("/api", checkLogin);
+
+// Create request
+app.post("/api/requests", simple(async function (req, res) {
+  let data = req.body;
+  if (data.senderId !== req.user.uid) {
+    return res.status(403).json({ error: "Invalid sender." });
+  }
+  if (!data.senderId || !data.receiverId || data.senderId === data.receiverId) {
+    return res.status(400).json({ error: "Invalid request." });
+  }
+
+  let request = {
+    senderId: data.senderId,
+    senderName: data.senderName,
+    receiverId: data.receiverId,
+    receiverName: data.receiverName,
+    skillOffered: data.skillOffered,
+    skillRequested: data.skillRequested,
+    status: "pending",
+    timestamp: FieldValue.serverTimestamp()
+  };
+  let saved = await db.collection("requests").add(request);
+  res.status(201).json({ id: saved.id, ...request });
+}));
+
+// Read requests
+app.get("/api/requests", simple(async function (req, res) {
+  let sent = await db.collection("requests")
+    .where("senderId", "==", req.user.uid).get();
+  let received = await db.collection("requests")
+    .where("receiverId", "==", req.user.uid).get();
+
+  let all = {};
+  sent.docs.concat(received.docs).forEach(function (doc) {
+    all[doc.id] = { id: doc.id, ...doc.data() };
+  });
+  res.json(Object.values(all));
+}));
+
+// Update request status
+app.put("/api/requests/:id", simple(async function (req, res) {
+  let status = req.body.status;
+  if (status !== "accepted" && status !== "rejected") {
+    return res.status(400).json({ error: "Status is invalid." });
+  }
+
+  let ref = db.collection("requests").doc(req.params.id);
+  let doc = await ref.get();
+  if (!doc.exists) return res.status(404).json({ error: "Request not found." });
+  if (doc.data().receiverId !== req.user.uid) {
+    return res.status(403).json({ error: "Only the receiver can answer." });
+  }
+
+  await ref.update({ status: status });
+  res.json({ id: doc.id, ...doc.data(), status: status });
+}));
+
+// Delete request
+app.delete("/api/requests/:id", simple(async function (req, res) {
+  let ref = db.collection("requests").doc(req.params.id);
+  let doc = await ref.get();
+  if (!doc.exists) return res.status(404).json({ error: "Request not found." });
+
+  let data = doc.data();
+  if (data.senderId !== req.user.uid && data.receiverId !== req.user.uid) {
+    return res.status(403).json({ error: "You cannot delete this request." });
+  }
+
+  await ref.delete();
+  res.json({ id: req.params.id, deleted: true });
+}));
+
+// Read all profiles
+app.get("/api/users", simple(async function (req, res) {
+  let result = await db.collection("users").get();
+  let users = result.docs.map(function (doc) {
+    return { uid: doc.id, ...doc.data() };
+  });
+  res.json(users);
+}));
+
+// Create or restore one profile
+app.post("/api/users/:id", simple(async function (req, res) {
+  if (req.params.id !== req.user.uid) {
+    return res.status(403).json({ error: "You cannot create this profile." });
+  }
+
+  let ref = db.collection("users").doc(req.params.id);
+  await ref.set({
+    ...req.body,
+    email: req.body.email || req.user.email || ""
+  }, { merge: true });
+
+  let doc = await ref.get();
+  res.status(201).json({ uid: req.params.id, ...doc.data() });
+}));
+
+// Update one profile
+app.put("/api/users/:id", simple(async function (req, res) {
+  if (req.params.id !== req.user.uid) {
+    return res.status(403).json({ error: "You cannot edit this profile." });
+  }
+
+  let ref = db.collection("users").doc(req.params.id);
+  let doc = await ref.get();
+  if (!doc.exists) return res.status(404).json({ error: "Profile not found." });
+
+  await ref.update(req.body);
+  res.json({ uid: req.params.id, ...doc.data(), ...req.body });
+}));
+
+// Delete account profile and requests
+app.delete("/api/users/:id", simple(async function (req, res) {
+  if (req.params.id !== req.user.uid) {
+    return res.status(403).json({ error: "You cannot delete this account." });
+  }
+
+  let requests = db.collection("requests");
+  let sent = await requests.where("senderId", "==", req.params.id).get();
+  let received = await requests.where("receiverId", "==", req.params.id).get();
+
+  let batch = db.batch();
+  sent.docs.concat(received.docs).forEach(function (doc) {
+    batch.delete(doc.ref);
+  });
+  batch.delete(db.collection("users").doc(req.params.id));
+  await batch.commit();
+  await getAuth().deleteUser(req.params.id);
+
+  res.json({ deleted: true });
+}));
+
+// 404 for missing API
+app.use("/api", function (req, res) {
+  res.status(404).json({ error: "API route not found." });
 });
 
-app.get("/app.js", function serveApp(req, res) {
-  res.sendFile(path.join(rootDir, "app.js"));
-});
-
-app.get("/firebase-config.js", function serveFirebaseConfig(req, res) {
-  res.sendFile(path.join(rootDir, "firebase-config.js"));
-});
-
-app.get("/", function serveHome(req, res) {
-  res.sendFile(path.join(rootDir, "index.html"));
-});
-
-const htmlPages = [
+// Open simple web pages
+let pages = [
   "index.html",
-  "explore.html",
-  "dashboard.html",
   "login.html",
   "signup.html",
+  "dashboard.html",
+  "explore.html",
   "profile.html",
   "requests.html"
 ];
 
-app.get("/:page", function servePage(req, res, next) {
-  if (htmlPages.includes(req.params.page)) {
-    res.sendFile(path.join(rootDir, req.params.page));
-  } else {
-    next();
-  }
-});
-
-app.use(function pageNotFound(req, res) {
-  res.status(404).json({
-    error: "Route not found."
+for (let file of pages) {
+  app.get("/" + file, function (req, res) {
+    res.sendFile(path.join(__dirname, "..", file));
   });
+}
+
+app.get("/", function (req, res) {
+  res.sendFile(path.join(__dirname, "..", "index.html"));
 });
 
-app.use(function handleUnexpectedError(error, req, res, next) {
-  console.error("Unhandled API error:", error);
-
-  if (res.headersSent) {
-    next(error);
-    return;
-  }
-
-  res.status(error.status || 500).json({
-    error: "Internal server error."
+let files = ["style.css", "app.js", "firebase-config.js"];
+for (let file of files) {
+  app.get("/" + file, function (req, res) {
+    res.sendFile(path.join(__dirname, "..", file));
   });
+}
+
+app.use(function (req, res) {
+  res.status(404).send("Page not found.");
 });
 
-app.listen(port, function serverStarted() {
-  console.log(`SkillVanta listening on http://localhost:${port}`);
+app.listen(port, function () {
+  console.log("SkillVanta is running on http://localhost:" + port);
 });
