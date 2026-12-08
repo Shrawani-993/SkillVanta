@@ -1,0 +1,207 @@
+[1mdiff --git a/js/main.js b/js/main.js[m
+[1mindex 29a8e4a..95e65c6 100644[m
+[1m--- a/js/main.js[m
+[1m+++ b/js/main.js[m
+[36m@@ -7,7 +7,6 @@[m [mconst API_BASE_URL = "http://localhost:5000/api";[m
+ [m
+ let currentUser = null;[m
+ let students = [];[m
+[31m-let loadingStudentsPromise = null;[m
+ [m
+ // Make Firestore user data easy to use in the browser.[m
+ function normalizeUser(userData) {[m
+[36m@@ -21,7 +20,9 @@[m [mfunction normalizeUser(userData) {[m
+ [m
+ // Send an API request with the logged-in user's Firebase ID token.[m
+ async function apiFetch(endpoint, options = {}) {[m
+[31m-  if (!auth.currentUser) throw new Error("You must be signed in to access the API.");[m
+[32m+[m[32m  if (!auth.currentUser) {[m
+[32m+[m[32m    throw new Error("You must be signed in to access the API.");[m
+[32m+[m[32m  }[m
+ [m
+   const token = await auth.currentUser.getIdToken();[m
+   const headers = {[m
+[36m@@ -84,31 +85,21 @@[m [mwindow.SkillSwap = {[m
+   categories: ["All skills", "Programming", "Web Development", "Database", "Designing", "Other"],[m
+   currentUser: () => currentUser,[m
+   students: () => students,[m
+[31m-  setStudents(value) {[m
+[31m-    students = value;[m
+[31m-  },[m
+[32m+[m[32m  setStudents: (value) => { students = value; },[m
+   apiFetch,[m
+ [m
+[31m-  // Load the student list once and reuse the same result until the page changes.[m
+[32m+[m[32m  // Read the real user profiles from the Express API.[m
+   async loadUsers() {[m
+[31m-    if (!loadingStudentsPromise) {[m
+[31m-      loadingStudentsPromise = apiFetch("/users")[m
+[31m-        .then((users) => {[m
+[31m-          students = users.map(normalizeUser);[m
+[31m-          return students;[m
+[31m-        })[m
+[31m-        .catch((error) => {[m
+[31m-          loadingStudentsPromise = null;[m
+[31m-          throw error;[m
+[31m-        });[m
+[31m-    }[m
+[31m-[m
+[31m-    return loadingStudentsPromise;[m
+[32m+[m[32m    const users = await apiFetch("/users");[m
+[32m+[m[32m    students = users.map(normalizeUser);[m
+[32m+[m[32m    return students;[m
+   },[m
+ [m
+   // Save profile changes and update the shared browser data.[m
+   async updateProfile(updates) {[m
+[31m-    if (!currentUser) throw new Error("You must be signed in to update a profile.");[m
+[32m+[m[32m    if (!currentUser) {[m
+[32m+[m[32m      throw new Error("You must be signed in to update a profile.");[m
+[32m+[m[32m    }[m
+ [m
+     const updatedUser = await apiFetch(`/users/${encodeURIComponent(currentUser.id)}`, {[m
+       method: "PUT",[m
+[36m@@ -136,13 +127,8 @@[m [mwindow.SkillSwap = {[m
+   }[m
+ };[m
+ [m
+[31m-// Render the top navigation and login/logout buttons.[m
+[31m-function renderHeader() {[m
+[31m-  const header = document.getElementById("site-header");[m
+[31m-  if (!header) {[m
+[31m-    return;[m
+[31m-  }[m
+[31m-[m
+[32m+[m[32m// Create the navigation links shown at the top of every page.[m
+[32m+[m[32mfunction getNavigationLinks() {[m
+   const navLinks = [[m
+     ["Home", "index.html", "home"],[m
+     ["Explore skills", "explore.html", "explore"],[m
+[36m@@ -150,6 +136,14 @@[m [mfunction renderHeader() {[m
+     ["Requests", "requests.html", "requests"][m
+   ];[m
+ [m
+[32m+[m[32m  return navLinks.map(([label, link, pageName]) => {[m
+[32m+[m[32m    const activeClass = page === pageName ? "active" : "";[m
+[32m+[m[32m    return `<a href="${link}" class="${activeClass}">${label}</a>`;[m
+[32m+[m[32m  }).join("");[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// Create the login/signup or student/logout controls.[m
+[32m+[m[32mfunction getUserActions() {[m
+   let userActions = `[m
+     <a class="nav-login" href="login.html">Log in</a>[m
+     <a class="button button-primary nav-cta" href="signup.html">[m
+[36m@@ -168,10 +162,15 @@[m [mfunction renderHeader() {[m
+     `;[m
+   }[m
+ [m
+[31m-  const navigation = navLinks.map(([label, link, pageName]) => {[m
+[31m-    const activeClass = page === pageName ? "active" : "";[m
+[31m-    return `<a href="${link}" class="${activeClass}">${label}</a>`;[m
+[31m-  }).join("");[m
+[32m+[m[32m  return userActions;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// Render the top navigation and login/logout buttons.[m
+[32m+[m[32mfunction renderHeader() {[m
+[32m+[m[32m  const header = document.getElementById("site-header");[m
+[32m+[m[32m  if (!header) {[m
+[32m+[m[32m    return;[m
+[32m+[m[32m  }[m
+ [m
+   header.innerHTML = `[m
+     <header class="site-header">[m
+[36m@@ -180,24 +179,26 @@[m [mfunction renderHeader() {[m
+           <span class="brand-mark">↗</span>[m
+           <span>Skill<em>Vanta</em></span>[m
+         </a>[m
+[31m-        <nav class="main-nav" aria-label="Main navigation">${navigation}</nav>[m
+[31m-        <div class="nav-actions">${userActions}</div>[m
+[32m+[m[32m        <nav class="main-nav" aria-label="Main navigation">${getNavigationLinks()}</nav>[m
+[32m+[m[32m        <div class="nav-actions">${getUserActions()}</div>[m
+       </div>[m
+     </header>[m
+   `;[m
+ [m
+   const logout = document.getElementById("logout-button");[m
+[31m-  if (logout) {[m
+[31m-    logout.addEventListener("click", async () => {[m
+[31m-      try {[m
+[31m-        await signOut(auth);[m
+[31m-        location.href = "index.html";[m
+[31m-      } catch (error) {[m
+[31m-        console.error("Could not log out:", error);[m
+[31m-        alert("Unable to log out. Please try again.");[m
+[31m-      }[m
+[31m-    });[m
+[32m+[m[32m  if (!logout) {[m
+[32m+[m[32m    return;[m
+   }[m
+[32m+[m
+[32m+[m[32m  logout.addEventListener("click", async () => {[m
+[32m+[m[32m    try {[m
+[32m+[m[32m      await signOut(auth);[m
+[32m+[m[32m      location.href = "index.html";[m
+[32m+[m[32m    } catch (error) {[m
+[32m+[m[32m      console.error("Could not log out:", error);[m
+[32m+[m[32m      alert("Unable to log out. Please try again.");[m
+[32m+[m[32m    }[m
+[32m+[m[32m  });[m
+ }[m
+ [m
+ // Render the shared footer.[m
+[36m@@ -246,23 +247,9 @@[m [mdocument.addEventListener("submit", async (event) => {[m
+   }[m
+ });[m
+ [m
+[31m-// Check login state whenever the page is opened or Firebase login state changes.[m
+[31m-onAuthStateChanged(auth, async (firebaseUser) => {[m
+[31m-  if (!firebaseUser) {[m
+[31m-    currentUser = null;[m
+[31m-    students = [];[m
+[31m-    loadingStudentsPromise = null;[m
+[31m-    renderHeader();[m
+[31m-[m
+[31m-    if (protectedPages.includes(page)) {[m
+[31m-      location.href = "login.html";[m
+[31m-    }[m
+[31m-[m
+[31m-    window.dispatchEvent(new Event("skillvanta:auth-ready"));[m
+[31m-    return;[m
+[31m-  }[m
+[31m-[m
+[31m-  currentUser = {[m
+[32m+[m[32m// Create a browser-side user before the complete Firestore profile arrives.[m
+[32m+[m[32mfunction createBasicUser(firebaseUser) {[m
+[32m+[m[32m  return {[m
+     uid: firebaseUser.uid,[m
+     id: firebaseUser.uid,[m
+     name: firebaseUser.displayName || firebaseUser.email || "Student",[m
+[36m@@ -270,16 +257,52 @@[m [monAuthStateChanged(auth, async (firebaseUser) => {[m
+     skillsOffered: [],[m
+     skillsWanted: [][m
+   };[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// Tell the other page scripts that authentication data is ready.[m
+[32m+[m[32mfunction notifyAuthReady() {[m
+[32m+[m[32m  window.dispatchEvent(new Event("skillvanta:auth-ready"));[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// Tell the other page scripts that profile data has changed.[m
+[32m+[m[32mfunction notifyProfileChanged() {[m
+[32m+[m[32m  window.dispatchEvent(new Event("skillvanta:synced"));[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32m// Handle the state for a student who is not logged in.[m
+[32m+[m[32mfunction handleLoggedOut() {[m
+[32m+[m[32m  currentUser = null;[m
+[32m+[m[32m  students = [];[m
+[32m+[m[32m  renderHeader();[m
+[32m+[m
+[32m+[m[32m  if (protectedPages.includes(page)) {[m
+[32m+[m[32m    location.href = "login.html";[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m

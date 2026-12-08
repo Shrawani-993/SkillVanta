@@ -7,8 +7,9 @@
   "scripts": {
     "dev": "node backend/server.js",
     "start": "node backend/server.js",
-    "build": "node --check backend/server.js",
-    "lint": "node --check backend/server.js"
+    "check": "node --check app.js && node --check firebase-config.js && node --check backend/server.js",
+    "build": "node --check app.js && node --check firebase-config.js && node --check backend/server.js",
+    "lint": "node --check app.js && node --check firebase-config.js && node --check backend/server.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
