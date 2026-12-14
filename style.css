@@ -87,16 +87,32 @@ select {
 .auth-page,
 .dashboard-grid,
 .request-columns,
-.tool-row,
-.api-grid {
+.category-grid,
+.student-grid {
   display: grid;
   gap: 20px;
 }
 
+.hero,
+.auth-page,
+.dashboard-grid,
+.request-columns {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .hero {
-  grid-template-columns: 1fr 1fr;
   min-height: 400px;
   align-items: center;
+}
+
+.auth-page {
+  margin-top: 30px;
+}
+
+.category-grid,
+.student-grid {
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
 }
 
 .hero-art,
@@ -105,44 +121,15 @@ select {
 .request-card,
 .auth-card,
 .auth-aside,
-.tool-panel,
-.category-card,
-.step-card {
+.category-card {
   padding: 20px;
   border: 1px solid #ddd;
   border-radius: 10px;
   background: white;
 }
 
-.dashboard-grid,
-.api-grid {
-  grid-template-columns: repeat(2, 1fr);
-}
-
-.request-columns {
-  grid-template-columns: repeat(2, 1fr);
-}
-
-.auth-page {
-  grid-template-columns: 1fr 1fr;
-  margin-top: 30px;
-}
-
-.tool-row {
-  grid-template-columns: repeat(3, 1fr);
-  align-items: center;
-}
-
-.category-grid,
-.student-grid,
-.steps-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 16px;
-}
-
-.student-grid {
-  grid-template-columns: repeat(3, 1fr);
+.tag-list {
+  margin: 4px 0 10px;
 }
 
 .tag-list span,
@@ -208,11 +195,8 @@ footer {
   .auth-page,
   .dashboard-grid,
   .request-columns,
-  .tool-row,
-  .api-grid,
   .category-grid,
-  .student-grid,
-  .steps-grid {
+  .student-grid {
     grid-template-columns: 1fr;
   }
 

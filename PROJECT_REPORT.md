@@ -1,65 +1,60 @@
 # SkillVanta Project Report
 
-## Project
+## Project Overview
 
-SkillVanta is a simple website where students can create a profile, search skills and exchange skill requests.
+SkillVanta is a peer-to-peer student skill-sharing web application built with HTML, CSS, modular JavaScript, Node.js (Express), and Firebase (Authentication, Cloud Firestore, and Cloud Storage). Students create profiles listing skills they can teach and skills they want to learn, search peers by category, and send or manage session booking requests.
 
-## Features
+## Professor Requirements Coverage
 
-- Real Firebase database
-- Create, read, search, update and delete
-- Header menu and breadcrumb navigation
-- JSON file download and upload
-- Firebase cloud file upload and download
-- Advice, country and weather APIs
-- Basic error messages
+1. **Real Database Integration:** Uses Firebase Authentication and Cloud Firestore (`users` and `requests` collections) via the Firebase Web SDK (`firebase-config.js`) and Firebase Admin SDK (`backend/server.js`).
+2. **Complete CRUD Operations:**
+   - **Create / Insert:** Register user profile (`signup` -> Firestore `users/{uid}` / `POST /api/users/:id`) and book session request (`POST /api/requests`).
+   - **Read / Search:** Explore and filter students (`GET /api/users`), view received/sent requests (`GET /api/requests`), and view upcoming accepted sessions on the dashboard.
+   - **Update:** Edit profile and skills (`PUT /api/users/:id`) and accept or reject pending requests (`PUT /api/requests/:id`).
+   - **Delete:** Cancel pending sent requests (`DELETE /api/requests/:id`) and delete user account + requests (`DELETE /api/users/:id`).
+3. **Menu-Based Navigation:** Shared top header menu (`Home`, `Explore`, `Dashboard`, `Profile`, `Requests`, login/signup/logout) rendered across all pages.
+4. **Minimum Three Levels of Navigation:**
+   - Level 1: `index.html` (Home)
+   - Level 2: `explore.html` / `dashboard.html` (breadcrumbs: `Home / Explore`, `Home / Dashboard`)
+   - Level 3: `profile.html` / `requests.html` (breadcrumbs: `Home / Dashboard / Profile`, `Home / Dashboard / Requests`)
+5. **More Than 20 Meaningful UI Controls:** Includes inputs, buttons, search bars, category filter buttons, dropdowns, modals, file pickers, and action links across login, signup, dashboard, explore, profile, and requests pages (35+ interactive controls total).
+6. **File Handling (Local + Cloud):**
+   - **Local JavaScript:** Export profile as `profile.json` (`Blob`) and import/validate JSON (`FileReader`).
+   - **Cloud Storage:** Upload files (<= 5 MB) to `files/<uid>/<filename>` and generate download links via Firebase Storage.
+7. **External API Integration (3 APIs):**
+   - Advice Slip API (`https://api.adviceslip.com/advice`)
+   - REST Countries API (`https://restcountries.com/v3.1/name/...`)
+   - Open-Meteo Geocoding & Weather API (`geocoding-api.open-meteo.com` and `api.open-meteo.com`)
+8. **Error Handling & Exception Management:** `try/catch` blocks across frontend and backend (`simple()` async error wrapper), Firebase Auth error mapping (`firebaseError()`), input validation, malformed JSON handling (`400`), auth guards (`401`/`403`), missing resource checks (`404`), duplicate request checks (`409`), and setup status checks (`503`).
 
-## Database
+## Database Collections & Security Rules
 
-The `users` collection stores student profiles.
+- `users/{userId}`: `name`, `college`, `bio`, `skillsOffered`, `skillsWanted`, `email`, `createdAt`.
+- `requests/{requestId}`: `senderId`, `receiverId`, `senderName`, `receiverName`, `skillOffered`, `skillRequested`, `preferredDate`, `preferredTime`, `mode`, `message`, `status`, `timestamp`.
+- `firestore.rules` & `storage.rules`: Restrict profile edits and Storage uploads (`files/{userId}/`, max 5 MB) to the owning user, and restrict request access to sender/receiver.
 
-The `requests` collection stores sent requests, received requests and request status.
+## Setup & Commands
 
-## Setup
+1. Enable Firebase Email/Password Authentication, Cloud Firestore, and Cloud Storage.
+2. Place your Firebase service account JSON at `backend/serviceAccountKey.json`.
+3. Run `npm install`, `npm run check`, and `npm start`, then open `http://localhost:5000`.
 
-1. Enable Firebase Email/Password login.
-2. Create Firestore.
-3. Enable Firebase Storage.
-4. Add `backend/serviceAccountKey.json`.
-5. Run `npm install`.
-6. Run `npm start`.
+## Errors Encountered, Solutions & Code Changes
 
-## Storage Rule
+| Error / Issue | Cause | Solution & Code Change |
+| --- | --- | --- |
+| Signup created Auth account without Firestore profile | `onAuthStateChanged` redirected to `dashboard.html` before `setDoc` finished | Added `signingUp` lock in `app.js` so redirect waits until profile save succeeds (or cleans up Auth user on failure) |
+| Category filters (`Programming`, `Web`, `Database`, `Design`) returned 0 results | Filter checked literal word match (e.g., `"Python"` did not contain `"Programming"`) | Added `CATEGORY_KEYWORDS` and `matchesCategory()` in `app.js` plus `?category=` URL pre-selection from `index.html` |
+| No link to open/edit own profile | Header and dashboard lacked links to `profile.html` | Added `Profile` nav link in `app.js` and **Edit profile** button in `dashboard.html` |
+| Received request labels were backwards | `requestCard()` labeled `skillOffered` as "Skill I teach" for both sender and receiver | Updated `requestCard()` and dashboard upcoming sessions to show **They teach / You teach** based on user role |
+| Dashboard showed `"Server did not return JSON"` on Live Server | Browser on port `5500` sent `/api` requests to Live Server instead of Express (`5000`) | Updated `apiUrl` in `app.js` to route non-`5000` ports to Express on port `5000` |
+| Imported profile message disappeared immediately | `location.reload()` cleared `"Profile imported."` before the user could see it | Updated UI in place (`showHeader()`, `showDashboard()`) and validated JSON structure and `name` |
+| Unstyled skill tags & hidden download button override | `app.js` missed `.skill-tag`/`.tag-list` classes and `.button` overrode `[hidden]` | Used shared `renderTags()` helper in `app.js` and added `[hidden] { display: none !important; }` in `style.css` |
+| Weak server validation & missing `.env` / JSON parse error handling | `POST /api/users/:id` skipped field limits, `.env` vars were ignored, bad JSON returned HTML | Added `parseProfile()`, `.env` loading, JSON parse error handler, and chunked batch deletes in `backend/server.js` |
+| Missing `serviceAccountKey.json` returned HTML/500 error | Express lacked a setup check | `/api/status` reports setup state (`200`), and protected `/api/*` routes return JSON `503` with clear setup instructions |
 
-```text
-allow read, write:
-  if request.auth != null &&
-     request.auth.uid == uid;
-```
+## Verification
 
-## Errors Fixed
-
-| Problem | Simple solution |
-| --- | --- |
-| Missing login key | Show a clear missing-key error |
-| Wrong login token | Return HTTP 401 |
-| User edits another profile | Check the Firebase user ID |
-| Invalid JSON file | Show "Could not read profile file" |
-| API fails | Show a clear error message |
-| Cloud upload fails | Show "Cloud upload failed" |
-| Page not found | Return HTTP 404 |
-| Dashboard showed "Unexpected end of JSON input" | The browser was served from Live Server port 5500 and its `/api` request went to the wrong server | API URL now sends requests to Express at port 5000 when the page uses Live Server |
-| API setup message appeared in JSON format | Firebase Admin private key was not present | Express returns HTTP 503 and a clear setup message instead of a page response |
-
-## Testing
-
-Tested on 8 December 2026:
-
-- JavaScript syntax check
-- All HTML pages and assets returned HTTP 200
-- Unknown pages returned HTTP 404
-- Public `/api/status` returned HTTP 200 with setup state
-- Protected API returned HTTP 503 with a clear setup message when the private key was missing
-- Advice Slip, country and weather APIs returned HTTP 200
-- Firebase CRUD, Storage and account deletion require the private key and Firebase rules
-If the key is missing, static pages still open, and API calls show a clear setup error.
+- `npm run check`: Syntax validation for `app.js`, `firebase-config.js`, and `backend/server.js`.
+- Express HTTP & route verification: Verified all 7 HTML pages + 3 static assets (`200`), unknown routes (`404`), `/api/status` (`200`), protected `/api/users` without key (`503`), and malformed JSON body (`400`).
+- UI controls count & unit checks: Verified >20 meaningful UI controls across HTML pages and verified `matchesCategory()`, `parseSkills()`, `escapeText()`, and `todayIso()` helpers.

@@ -1,186 +1,50 @@
 rules_version = '2';
 
-// ===============================================================
-// Assumed Data Model
-// ===============================================================
-//
-// Collection: users
-// Document ID: {userId} (matches Firebase Auth UID)
-// Fields:
-//   - name: string (required, 1..60 chars) - student display name
-//   - college: string (optional, 0..100 chars) - college or school name
-//   - bio: string (optional, 0..300 chars) - short profile bio
-//   - skillsOffered: list<string> (required, 0..12 items, each 1..30 chars)
-//   - skillsWanted: list<string> (required, 0..12 items, each 1..30 chars)
-//   - email: string (optional, 0..254 chars) - account email
-//   - createdAt: timestamp (optional on create, must equal request.time; immutable on update)
-//
-// Collection: requests
-// Document ID: {requestId} (auto-generated)
-// Fields:
-//   - senderId: string (required, 1..128 chars, must equal request.auth.uid on create; immutable)
-//   - receiverId: string (required, 1..128 chars, must != request.auth.uid on create; immutable)
-//   - senderName: string (optional, 1..60 chars; immutable)
-//   - receiverName: string (optional, 1..60 chars; immutable)
-//   - skillOffered: string (required, 1..30 chars; immutable)
-//   - skillRequested: string (required, 1..30 chars; immutable)
-//   - preferredDate: string (required, YYYY-MM-DD format; immutable)
-//   - preferredTime: string (required, HH:MM 24h format; immutable)
-//   - mode: string (required, 'Online' or 'Offline'; immutable)
-//   - message: string (optional, 0..500 chars; immutable)
-//   - status: string (required, 'pending' on create; 'accepted' or 'rejected' on update)
-//   - timestamp: timestamp (optional on create, must equal request.time; immutable)
-//
-// ===============================================================
-
+// SkillVanta Firestore Rules: users (profiles) and requests (skill swaps)
 service cloud.firestore {
   match /databases/{database}/documents {
-
-    // ===============================================================
-    // Helper Functions
-    // ===============================================================
-
-    function isAuthenticated() {
-      return request.auth != null;
+    function validUser() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['name', 'college', 'bio', 'skillsOffered', 'skillsWanted', 'email', 'createdAt'])
+        && d.keys().hasAll(['name', 'skillsOffered', 'skillsWanted'])
+        && d.name is string && d.name.size() > 0 && d.name.size() <= 60
+        && (!('college' in d) || (d.college is string && d.college.size() <= 100))
+        && (!('bio' in d) || (d.bio is string && d.bio.size() <= 300))
+        && (!('email' in d) || (d.email is string && d.email.size() <= 254))
+        && d.skillsOffered is list && d.skillsOffered.size() <= 12
+        && d.skillsWanted is list && d.skillsWanted.size() <= 12
+        && (!('createdAt' in d) || d.createdAt is timestamp);
     }
 
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+    function validRequest() {
+      let d = request.resource.data;
+      return d.keys().hasOnly(['senderId', 'receiverId', 'senderName', 'receiverName', 'skillOffered', 'skillRequested', 'preferredDate', 'preferredTime', 'mode', 'message', 'status', 'timestamp'])
+        && d.keys().hasAll(['senderId', 'receiverId', 'skillOffered', 'skillRequested', 'mode', 'status'])
+        && d.receiverId is string && d.receiverId.size() > 0 && d.receiverId.size() <= 128
+        && d.skillOffered is string && d.skillOffered.size() > 0 && d.skillOffered.size() <= 30
+        && d.skillRequested is string && d.skillRequested.size() > 0 && d.skillRequested.size() <= 30
+        && d.mode in ['Online', 'Offline']
+        && (!('senderName' in d) || (d.senderName is string && d.senderName.size() <= 60))
+        && (!('receiverName' in d) || (d.receiverName is string && d.receiverName.size() <= 60))
+        && (!('preferredDate' in d) || (d.preferredDate is string && d.preferredDate.size() <= 20))
+        && (!('preferredTime' in d) || (d.preferredTime is string && d.preferredTime.size() <= 20))
+        && (!('message' in d) || (d.message is string && d.message.size() <= 500))
+        && (!('timestamp' in d) || d.timestamp is timestamp);
     }
 
-    function hasRequiredFields(fields) {
-      return request.resource.data.keys().hasAll(fields);
-    }
-
-    function hasOnlyAllowedFields(fields) {
-      return request.resource.data.keys().hasOnly(fields);
-    }
-
-    function validStringLength(field, minLen, maxLen) {
-      return request.resource.data[field] is string &&
-        request.resource.data[field].size() >= minLen &&
-        request.resource.data[field].size() <= maxLen;
-    }
-
-    function isValidOptionalString(field, minLen, maxLen) {
-      return !(field in request.resource.data) ||
-        (request.resource.data[field] is string &&
-         request.resource.data[field].size() >= minLen &&
-         request.resource.data[field].size() <= maxLen);
-    }
-
-    function areImmutableFieldsUnchanged(fields) {
-      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
-    }
-
-    function isValidSkillItem(item) {
-      return item is string && item.size() >= 1 && item.size() <= 30;
-    }
-
-    function isValidSkillList(items) {
-      return items is list &&
-        items.size() <= 12 &&
-        (items.size() < 1 || isValidSkillItem(items[0])) &&
-        (items.size() < 2 || isValidSkillItem(items[1])) &&
-        (items.size() < 3 || isValidSkillItem(items[2])) &&
-        (items.size() < 4 || isValidSkillItem(items[3])) &&
-        (items.size() < 5 || isValidSkillItem(items[4])) &&
-        (items.size() < 6 || isValidSkillItem(items[5])) &&
-        (items.size() < 7 || isValidSkillItem(items[6])) &&
-        (items.size() < 8 || isValidSkillItem(items[7])) &&
-        (items.size() < 9 || isValidSkillItem(items[8])) &&
-        (items.size() < 10 || isValidSkillItem(items[9])) &&
-        (items.size() < 11 || isValidSkillItem(items[10])) &&
-        (items.size() < 12 || isValidSkillItem(items[11]));
-    }
-
-    // ===============================================================
-    // Domain Validators
-    // ===============================================================
-
-    function isValidUser(data) {
-      return hasOnlyAllowedFields([
-          'name', 'college', 'bio', 'skillsOffered', 'skillsWanted', 'email', 'createdAt'
-        ]) &&
-        hasRequiredFields(['name', 'skillsOffered', 'skillsWanted']) &&
-        validStringLength('name', 1, 60) &&
-        isValidOptionalString('college', 0, 100) &&
-        isValidOptionalString('bio', 0, 300) &&
-        isValidOptionalString('email', 0, 254) &&
-        isValidSkillList(data.skillsOffered) &&
-        isValidSkillList(data.skillsWanted) &&
-        (!('createdAt' in data) || data.createdAt is timestamp);
-    }
-
-    function isValidRequest(data) {
-      return hasOnlyAllowedFields([
-          'senderId', 'receiverId', 'senderName', 'receiverName',
-          'skillOffered', 'skillRequested', 'preferredDate', 'preferredTime',
-          'mode', 'message', 'status', 'timestamp'
-        ]) &&
-        hasRequiredFields([
-          'senderId', 'receiverId', 'skillOffered', 'skillRequested',
-          'preferredDate', 'preferredTime', 'mode', 'status'
-        ]) &&
-        validStringLength('senderId', 1, 128) &&
-        validStringLength('receiverId', 1, 128) &&
-        data.senderId != data.receiverId &&
-        isValidOptionalString('senderName', 1, 60) &&
-        isValidOptionalString('receiverName', 1, 60) &&
-        validStringLength('skillOffered', 1, 30) &&
-        validStringLength('skillRequested', 1, 30) &&
-        data.preferredDate is string &&
-        data.preferredDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
-        data.preferredTime is string &&
-        data.preferredTime.matches('^([01]\\d|2[0-3]):[0-5]\\d$') &&
-        data.mode in ['Online', 'Offline'] &&
-        isValidOptionalString('message', 0, 500) &&
-        data.status in ['pending', 'accepted', 'rejected'] &&
-        (!('timestamp' in data) || data.timestamp is timestamp);
-    }
-
-    // ===============================================================
-    // Collection Rules
-    // ===============================================================
-
+    // Profiles: any signed-in user can browse; only owner can create/update/delete
     match /users/{userId} {
-      // Authenticated students can view peer profiles for skill matching
-      allow read: if isAuthenticated();
-
-      allow create: if isOwner(userId) &&
-        isValidUser(request.resource.data) &&
-        (!('createdAt' in request.resource.data) || request.resource.data.createdAt == request.time);
-
-      allow update: if isOwner(userId) &&
-        isValidUser(request.resource.data) &&
-        areImmutableFieldsUnchanged(['createdAt']);
-
-      allow delete: if isOwner(userId);
+      allow read: if request.auth != null;
+      allow create, update: if request.auth != null && request.auth.uid == userId && validUser();
+      allow delete: if request.auth != null && request.auth.uid == userId;
     }
 
+    // Requests: only sender or receiver can read; receiver updates status; sender deletes pending
     match /requests/{requestId} {
-      // Only the sender or receiver may read a session request
-      allow read: if isAuthenticated() &&
-        (resource.data.senderId == request.auth.uid ||
-         resource.data.receiverId == request.auth.uid);
-
-      allow create: if isAuthenticated() &&
-        isValidRequest(request.resource.data) &&
-        request.resource.data.senderId == request.auth.uid &&
-        request.resource.data.receiverId != request.auth.uid &&
-        request.resource.data.status == 'pending' &&
-        (!('timestamp' in request.resource.data) || request.resource.data.timestamp == request.time);
-
-      allow update: if isAuthenticated() &&
-        isValidRequest(request.resource.data) &&
-        resource.data.receiverId == request.auth.uid &&
-        resource.data.status == 'pending' &&
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
-        request.resource.data.status in ['accepted', 'rejected'];
-
-      allow delete: if isAuthenticated() &&
-        resource.data.senderId == request.auth.uid &&
-        resource.data.status == 'pending';
+      allow read: if request.auth != null && (resource.data.senderId == request.auth.uid || resource.data.receiverId == request.auth.uid);
+      allow create: if request.auth != null && request.resource.data.senderId == request.auth.uid && request.resource.data.receiverId != request.auth.uid && request.resource.data.status == 'pending' && validRequest();
+      allow update: if request.auth != null && resource.data.receiverId == request.auth.uid && resource.data.status == 'pending' && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) && request.resource.data.status in ['accepted', 'rejected'];
+      allow delete: if request.auth != null && resource.data.senderId == request.auth.uid && resource.data.status == 'pending';
     }
 
     // Default deny for all other paths

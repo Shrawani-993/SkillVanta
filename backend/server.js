@@ -1,4 +1,4 @@
-// Simple Express and Firebase server
+// SkillVanta Express + Firebase backend
 const fs = require("node:fs");
 const path = require("node:path");
 const express = require("express");
@@ -7,46 +7,47 @@ const { cert, initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 
-// Load optional .env file without extra dependencies
-let envFile = path.join(__dirname, "..", ".env");
+// Load .env if present
+const envFile = path.join(__dirname, "..", ".env");
 if (fs.existsSync(envFile) && typeof process.loadEnvFile === "function") {
   process.loadEnvFile(envFile);
 }
 
-let configuredKey = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
-let keyFile = configuredKey
-  ? path.resolve(__dirname, "..", configuredKey)
+// Initialize Firebase Admin when serviceAccountKey.json exists
+const keyPath = process.env.FIREBASE_SERVICE_ACCOUNT_PATH
+  ? path.resolve(__dirname, "..", process.env.FIREBASE_SERVICE_ACCOUNT_PATH)
   : path.join(__dirname, "serviceAccountKey.json");
+
 let db = null;
 let adminReady = false;
-
-if (fs.existsSync(keyFile)) {
+if (fs.existsSync(keyPath)) {
   try {
-    initializeApp({ credential: cert(require(keyFile)) });
+    initializeApp({ credential: cert(require(keyPath)) });
     db = getFirestore();
     adminReady = true;
-  } catch (error) {
-    console.error("Failed to initialize Firebase Admin:", error.message);
+  } catch (err) {
+    console.error("Firebase Admin setup failed:", err.message);
   }
 }
 
-let app = express();
-let port = Number(process.env.PORT) || 5000;
+const app = express();
+const port = Number(process.env.PORT) || 5000;
 
 app.use(cors());
 app.use(express.json());
-app.use(function (err, req, res, next) {
+app.use((err, req, res, next) => {
   if (err && err.type === "entity.parse.failed") {
     return res.status(400).json({ error: "Invalid JSON request body." });
   }
   next(err);
 });
-app.use(function (req, res, next) {
+app.use((req, res, next) => {
   res.set("Cache-Control", "no-store");
   next();
 });
 
-app.get("/api/status", function (req, res) {
+// Public status route
+app.get("/api/status", (req, res) => {
   res.json({
     ready: adminReady,
     message: adminReady
@@ -55,45 +56,95 @@ app.get("/api/status", function (req, res) {
   });
 });
 
-// Check login token
+// Verify Firebase ID token on all protected /api routes
 async function checkLogin(req, res, next) {
   if (!adminReady) {
     return res.status(503).json({
       error: "Firebase Admin is not set up. Add backend/serviceAccountKey.json."
     });
   }
-  let header = req.headers.authorization || "";
-  let token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token) return res.status(401).json({ error: "Please log in." });
 
   try {
     req.user = await getAuth().verifyIdToken(token);
     next();
-  } catch (error) {
+  } catch {
     res.status(401).json({ error: "Login is invalid or expired." });
   }
 }
 
-// Run database code and catch errors
-function simple(handler) {
-  return async function (req, res) {
-    try {
-      await handler(req, res);
-    } catch (error) {
-      console.error(error);
-      res.status(500).json({ error: "Server error." });
+// Catch async route errors in one place
+const simple = (handler) => async (req, res) => {
+  try {
+    await handler(req, res);
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Server error." });
+  }
+};
+
+// Validate user profile fields for create/update
+function parseProfile(body, allowEmail = false) {
+  const allowed = ["name", "college", "bio", "skillsOffered", "skillsWanted"];
+  if (allowEmail) allowed.push("email");
+
+  for (const key of Object.keys(body || {})) {
+    if (!allowed.includes(key)) {
+      return { error: "One of those profile fields is not allowed." };
     }
-  };
+  }
+
+  const updates = {};
+  const textLimits = { name: 60, college: 100, bio: 300 };
+  for (const [field, max] of Object.entries(textLimits)) {
+    if (field in body) {
+      if (typeof body[field] !== "string" || body[field].trim().length > max) {
+        return { error: `${field} must be text of ${max} characters or fewer.` };
+      }
+      updates[field] = body[field].trim();
+      if (field === "name" && !updates.name) {
+        return { error: "Name is required." };
+      }
+    }
+  }
+
+  for (const field of ["skillsOffered", "skillsWanted"]) {
+    if (field in body) {
+      if (!Array.isArray(body[field]) || body[field].length > 12) {
+        return { error: "You can have up to 12 skills in each list." };
+      }
+      for (const item of body[field]) {
+        if (typeof item !== "string" || item.trim().length > 30) {
+          return { error: "Each skill must be 30 characters or fewer." };
+        }
+      }
+      updates[field] = body[field].map((s) => s.trim()).filter(Boolean);
+    }
+  }
+  return { updates };
+}
+
+function isFutureOrToday(dateStr) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const d = new Date(dateStr + "T00:00:00");
+  const valid = d.getFullYear() === Number(dateStr.slice(0, 4)) &&
+    d.getMonth() + 1 === Number(dateStr.slice(5, 7)) &&
+    d.getDate() === Number(dateStr.slice(8, 10));
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return valid && !isNaN(d.getTime()) && d >= today;
 }
 
 app.use("/api", checkLogin);
 
-// Create a session request
-app.post("/api/requests", simple(async function (req, res) {
-  let data = req.body || {};
-  let skillOffered = typeof data.skillOffered === "string" ? data.skillOffered.trim() : "";
-  let skillRequested = typeof data.skillRequested === "string" ? data.skillRequested.trim() : "";
-  let message = typeof data.message === "string" ? data.message.trim() : "";
+// CREATE: Send a session request
+app.post("/api/requests", simple(async (req, res) => {
+  const data = req.body || {};
+  const skillOffered = typeof data.skillOffered === "string" ? data.skillOffered.trim() : "";
+  const skillRequested = typeof data.skillRequested === "string" ? data.skillRequested.trim() : "";
+  const message = typeof data.message === "string" ? data.message.trim() : "";
 
   if (!data.senderId || data.senderId !== req.user.uid) {
     return res.status(403).json({ error: "Invalid sender." });
@@ -101,26 +152,14 @@ app.post("/api/requests", simple(async function (req, res) {
   if (!data.receiverId || data.senderId === data.receiverId) {
     return res.status(400).json({ error: "Choose a different student." });
   }
-  if (!skillOffered || !skillRequested ||
-      !data.preferredDate || !data.preferredTime || !data.mode) {
+  if (!skillOffered || !skillRequested || !data.preferredDate || !data.preferredTime || !data.mode) {
     return res.status(400).json({ error: "Please fill in all required fields." });
   }
   if (data.mode !== "Online" && data.mode !== "Offline") {
     return res.status(400).json({ error: "Mode must be Online or Offline." });
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(data.preferredDate)) {
-    return res.status(400).json({ error: "Preferred date is invalid." });
-  }
-  let dateObject = new Date(data.preferredDate + "T00:00:00");
-  if (dateObject.getFullYear() !== Number(data.preferredDate.slice(0, 4)) ||
-      dateObject.getMonth() + 1 !== Number(data.preferredDate.slice(5, 7)) ||
-      dateObject.getDate() !== Number(data.preferredDate.slice(8, 10))) {
-    return res.status(400).json({ error: "Preferred date is invalid." });
-  }
-  let today = new Date();
-  today.setHours(0, 0, 0, 0);
-  if (isNaN(dateObject.getTime()) || dateObject < today) {
-    return res.status(400).json({ error: "Preferred date cannot be in the past." });
+  if (!isFutureOrToday(data.preferredDate)) {
+    return res.status(400).json({ error: "Preferred date is invalid or in the past." });
   }
   if (!/^\d{2}:\d{2}$/.test(data.preferredTime)) {
     return res.status(400).json({ error: "Preferred time is invalid." });
@@ -132,261 +171,180 @@ app.post("/api/requests", simple(async function (req, res) {
     return res.status(400).json({ error: "Message must be 500 characters or fewer." });
   }
 
-  let senderDoc = await db.collection("users").doc(data.senderId).get();
-  let receiverDoc = await db.collection("users").doc(data.receiverId).get();
+  const [senderDoc, receiverDoc, sentSnap, recvSnap] = await Promise.all([
+    db.collection("users").doc(data.senderId).get(),
+    db.collection("users").doc(data.receiverId).get(),
+    db.collection("requests").where("senderId", "==", data.senderId).get(),
+    db.collection("requests").where("receiverId", "==", data.senderId).get()
+  ]);
+
   if (!senderDoc.exists) return res.status(404).json({ error: "Sender profile not found." });
   if (!receiverDoc.exists) return res.status(404).json({ error: "Receiver not found." });
 
-  let sentPending = await db.collection("requests")
-    .where("senderId", "==", data.senderId).get();
-  let duplicate = sentPending.docs.some(function (doc) {
-    let old = doc.data();
-    return old.status === "pending" && old.receiverId === data.receiverId;
-  });
-  if (!duplicate) {
-    let receivedPending = await db.collection("requests")
-      .where("receiverId", "==", data.senderId).get();
-    duplicate = receivedPending.docs.some(function (doc) {
-      let old = doc.data();
-      return old.status === "pending" && old.senderId === data.receiverId;
-    });
-  }
+  const duplicate = sentSnap.docs.some((d) => d.data().status === "pending" && d.data().receiverId === data.receiverId) ||
+    recvSnap.docs.some((d) => d.data().status === "pending" && d.data().senderId === data.receiverId);
   if (duplicate) {
     return res.status(409).json({ error: "A pending request already exists with this student." });
   }
 
-  let request = {
+  const request = {
     senderId: data.senderId,
     senderName: senderDoc.data().name || "Student",
     receiverId: data.receiverId,
     receiverName: receiverDoc.data().name || "Student",
-    skillOffered: skillOffered,
-    skillRequested: skillRequested,
+    skillOffered,
+    skillRequested,
     preferredDate: data.preferredDate,
     preferredTime: data.preferredTime,
     mode: data.mode,
-    message: message,
+    message,
     status: "pending",
     timestamp: FieldValue.serverTimestamp()
   };
-  let saved = await db.collection("requests").add(request);
-  res.status(201).json({
-    id: saved.id,
-    ...request,
-    timestamp: new Date().toISOString()
-  });
+
+  const saved = await db.collection("requests").add(request);
+  res.status(201).json({ id: saved.id, ...request, timestamp: new Date().toISOString() });
 }));
 
-// Read requests
-app.get("/api/requests", simple(async function (req, res) {
-  let sent = await db.collection("requests")
-    .where("senderId", "==", req.user.uid).get();
-  let received = await db.collection("requests")
-    .where("receiverId", "==", req.user.uid).get();
-
-  let all = {};
-  sent.docs.concat(received.docs).forEach(function (doc) {
+// READ: Get sent and received requests for logged-in user
+app.get("/api/requests", simple(async (req, res) => {
+  const [sent, received] = await Promise.all([
+    db.collection("requests").where("senderId", "==", req.user.uid).get(),
+    db.collection("requests").where("receiverId", "==", req.user.uid).get()
+  ]);
+  const all = {};
+  for (const doc of sent.docs.concat(received.docs)) {
     all[doc.id] = { id: doc.id, ...doc.data() };
-  });
+  }
   res.json(Object.values(all));
 }));
 
-// Accept or reject a request
-app.put("/api/requests/:id", simple(async function (req, res) {
-  let status = req.body.status;
+// UPDATE: Accept or reject a pending request (receiver only)
+app.put("/api/requests/:id", simple(async (req, res) => {
+  const status = req.body && req.body.status;
   if (status !== "accepted" && status !== "rejected") {
     return res.status(400).json({ error: "Status is invalid." });
   }
 
-  let ref = db.collection("requests").doc(req.params.id);
-  let doc = await ref.get();
+  const ref = db.collection("requests").doc(req.params.id);
+  const doc = await ref.get();
   if (!doc.exists) return res.status(404).json({ error: "Request not found." });
-  let data = doc.data();
-  if (data.receiverId !== req.user.uid) {
-    return res.status(403).json({ error: "Only the receiver can answer." });
-  }
-  if (data.status !== "pending") {
-    return res.status(400).json({ error: "This request has already been answered." });
-  }
 
-  await ref.update({ status: status });
-  res.json({ id: doc.id, ...data, status: status });
+  const data = doc.data();
+  if (data.receiverId !== req.user.uid) return res.status(403).json({ error: "Only the receiver can answer." });
+  if (data.status !== "pending") return res.status(400).json({ error: "This request has already been answered." });
+
+  await ref.update({ status });
+  res.json({ id: doc.id, ...data, status });
 }));
 
-// Cancel a pending request
-app.delete("/api/requests/:id", simple(async function (req, res) {
-  let ref = db.collection("requests").doc(req.params.id);
-  let doc = await ref.get();
+// DELETE: Cancel a pending request (sender only)
+app.delete("/api/requests/:id", simple(async (req, res) => {
+  const ref = db.collection("requests").doc(req.params.id);
+  const doc = await ref.get();
   if (!doc.exists) return res.status(404).json({ error: "Request not found." });
 
-  let data = doc.data();
-  if (data.senderId !== req.user.uid) {
-    return res.status(403).json({ error: "Only the sender can cancel this request." });
-  }
-  if (data.status !== "pending") {
-    return res.status(400).json({ error: "Only pending requests can be cancelled." });
-  }
+  const data = doc.data();
+  if (data.senderId !== req.user.uid) return res.status(403).json({ error: "Only the sender can cancel this request." });
+  if (data.status !== "pending") return res.status(400).json({ error: "Only pending requests can be cancelled." });
 
   await ref.delete();
   res.json({ id: req.params.id, deleted: true });
 }));
 
-// Read profiles, but do not return private fields
-app.get("/api/users", simple(async function (req, res) {
-  let result = await db.collection("users").get();
-  let users = result.docs.map(function (doc) {
-    let data = doc.data();
+// READ: Get public student profiles
+app.get("/api/users", simple(async (req, res) => {
+  const result = await db.collection("users").get();
+  const users = result.docs.map((doc) => {
+    const d = doc.data();
     return {
       uid: doc.id,
-      name: data.name || "",
-      college: data.college || "",
-      bio: data.bio || "",
-      skillsOffered: Array.isArray(data.skillsOffered) ? data.skillsOffered : [],
-      skillsWanted: Array.isArray(data.skillsWanted) ? data.skillsWanted : []
+      name: d.name || "",
+      college: d.college || "",
+      bio: d.bio || "",
+      skillsOffered: Array.isArray(d.skillsOffered) ? d.skillsOffered : [],
+      skillsWanted: Array.isArray(d.skillsWanted) ? d.skillsWanted : []
     };
   });
   res.json(users);
 }));
 
-// Validate and normalize allowed profile fields
-function parseProfileFields(body, allowEmail) {
-  let allowed = ["name", "college", "bio", "skillsOffered", "skillsWanted"];
-  if (allowEmail) allowed.push("email");
-  for (let key of Object.keys(body || {})) {
-    if (!allowed.includes(key)) {
-      return { error: "One of those profile fields is not allowed." };
-    }
-  }
-
-  let updates = {};
-  if ("name" in body) {
-    if (typeof body.name !== "string" || body.name.trim().length === 0 || body.name.trim().length > 60) {
-      return { error: "Name is required and must be 60 characters or fewer." };
-    }
-    updates.name = body.name.trim();
-  }
-  if ("college" in body) {
-    if (typeof body.college !== "string" || body.college.trim().length > 100) {
-      return { error: "College must be text and 100 characters or fewer." };
-    }
-    updates.college = body.college.trim();
-  }
-  if ("bio" in body) {
-    if (typeof body.bio !== "string" || body.bio.trim().length > 300) {
-      return { error: "Bio must be text and 300 characters or fewer." };
-    }
-    updates.bio = body.bio.trim();
-  }
-  for (let key of ["skillsOffered", "skillsWanted"]) {
-    if (key in body) {
-      if (!Array.isArray(body[key]) || body[key].length > 12) {
-        return { error: "You can have up to 12 skills in each list." };
-      }
-      for (let item of body[key]) {
-        if (typeof item !== "string" || item.trim().length > 30) {
-          return { error: "Each skill must be 30 characters or fewer." };
-        }
-      }
-      updates[key] = body[key].map(function (item) { return item.trim(); }).filter(Boolean);
-    }
-  }
-  return { updates: updates };
-}
-
-// Create or restore one profile
-app.post("/api/users/:id", simple(async function (req, res) {
+// CREATE: Create or restore user profile
+app.post("/api/users/:id", simple(async (req, res) => {
   if (req.params.id !== req.user.uid) {
     return res.status(403).json({ error: "You cannot create this profile." });
   }
-
-  let parsed = parseProfileFields(req.body || {}, true);
+  const parsed = parseProfile(req.body || {}, true);
   if (parsed.error) return res.status(400).json({ error: parsed.error });
-  if (!parsed.updates.name) {
-    return res.status(400).json({ error: "Name is required." });
-  }
+  if (!parsed.updates.name) return res.status(400).json({ error: "Name is required." });
 
-  let ref = db.collection("users").doc(req.params.id);
+  const ref = db.collection("users").doc(req.params.id);
   await ref.set({
     name: parsed.updates.name,
     college: parsed.updates.college || "",
     bio: parsed.updates.bio || "",
     skillsOffered: parsed.updates.skillsOffered || [],
     skillsWanted: parsed.updates.skillsWanted || [],
-    email: req.user.email || String(req.body.email || "").trim()
+    email: req.user.email || String((req.body && req.body.email) || "").trim()
   }, { merge: true });
 
-  let doc = await ref.get();
+  const doc = await ref.get();
   res.status(201).json({ uid: req.params.id, ...doc.data() });
 }));
 
-// Update only the allowed profile fields
-app.put("/api/users/:id", simple(async function (req, res) {
+// UPDATE: Edit own profile
+app.put("/api/users/:id", simple(async (req, res) => {
   if (req.params.id !== req.user.uid) {
     return res.status(403).json({ error: "You cannot edit this profile." });
   }
-  let parsed = parseProfileFields(req.body || {}, false);
+  const parsed = parseProfile(req.body || {});
   if (parsed.error) return res.status(400).json({ error: parsed.error });
-  let updates = parsed.updates;
-  if (Object.keys(updates).length === 0) {
+  if (Object.keys(parsed.updates).length === 0) {
     return res.status(400).json({ error: "No valid profile fields provided." });
   }
 
-  let ref = db.collection("users").doc(req.params.id);
-  let doc = await ref.get();
+  const ref = db.collection("users").doc(req.params.id);
+  const doc = await ref.get();
   if (!doc.exists) return res.status(404).json({ error: "Profile not found." });
-  await ref.update(updates);
-  res.json({ uid: req.params.id, ...doc.data(), ...updates });
+
+  await ref.update(parsed.updates);
+  res.json({ uid: req.params.id, ...doc.data(), ...parsed.updates });
 }));
 
-// Delete account profile and requests
-app.delete("/api/users/:id", simple(async function (req, res) {
+// DELETE: Delete account, profile, and requests
+app.delete("/api/users/:id", simple(async (req, res) => {
   if (req.params.id !== req.user.uid) {
     return res.status(403).json({ error: "You cannot delete this account." });
   }
+  const [sent, received] = await Promise.all([
+    db.collection("requests").where("senderId", "==", req.params.id).get(),
+    db.collection("requests").where("receiverId", "==", req.params.id).get()
+  ]);
 
-  let requests = db.collection("requests");
-  let sent = await requests.where("senderId", "==", req.params.id).get();
-  let received = await requests.where("receiverId", "==", req.params.id).get();
+  const refs = sent.docs.concat(received.docs).map((d) => d.ref);
+  refs.push(db.collection("users").doc(req.params.id));
 
-  let refsToDelete = sent.docs.concat(received.docs).map(function (doc) {
-    return doc.ref;
-  });
-  refsToDelete.push(db.collection("users").doc(req.params.id));
-
-  for (let i = 0; i < refsToDelete.length; i += 450) {
-    let batch = db.batch();
-    refsToDelete.slice(i, i + 450).forEach(function (docRef) {
-      batch.delete(docRef);
-    });
+  for (let i = 0; i < refs.length; i += 450) {
+    const batch = db.batch();
+    refs.slice(i, i + 450).forEach((r) => batch.delete(r));
     await batch.commit();
   }
   await getAuth().deleteUser(req.params.id);
   res.json({ deleted: true });
 }));
 
-app.use("/api", function (req, res) {
-  res.status(404).json({ error: "API route not found." });
-});
+app.use("/api", (req, res) => res.status(404).json({ error: "API route not found." }));
 
-let pages = ["index.html", "login.html", "signup.html", "dashboard.html", "explore.html", "profile.html", "requests.html"];
-for (let file of pages) {
-  app.get("/" + file, function (req, res) {
-    res.sendFile(path.join(__dirname, "..", file));
-  });
+// Serve only frontend pages and assets
+const publicFiles = [
+  "index.html", "login.html", "signup.html", "dashboard.html",
+  "explore.html", "profile.html", "requests.html",
+  "style.css", "app.js", "firebase-config.js"
+];
+app.get("/", (req, res) => res.sendFile(path.join(__dirname, "..", "index.html")));
+for (const file of publicFiles) {
+  app.get("/" + file, (req, res) => res.sendFile(path.join(__dirname, "..", file)));
 }
-app.get("/", function (req, res) {
-  res.sendFile(path.join(__dirname, "..", "index.html"));
-});
-let files = ["style.css", "app.js", "firebase-config.js"];
-for (let file of files) {
-  app.get("/" + file, function (req, res) {
-    res.sendFile(path.join(__dirname, "..", file));
-  });
-}
-app.use(function (req, res) {
-  res.status(404).send("Page not found.");
-});
+app.use((req, res) => res.status(404).send("Page not found."));
 
-app.listen(port, function () {
-  console.log("SkillVanta is running on http://localhost:" + port);
-});
+app.listen(port, () => console.log("SkillVanta is running on http://localhost:" + port));
