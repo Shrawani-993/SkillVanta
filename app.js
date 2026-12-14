@@ -4,7 +4,9 @@ import {
   createUserWithEmailAndPassword, signInWithEmailAndPassword,
   sendPasswordResetEmail, signOut, onAuthStateChanged, deleteUser
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
-import { doc, setDoc } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import {
+  collection, doc, getDoc, getDocs, addDoc, setDoc, updateDoc, deleteDoc, query, where
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 import { ref, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-storage.js";
 
 let user = null;
@@ -29,7 +31,9 @@ function showMessage(text) {
   if (!box) {
     box = document.createElement("p");
     box.id = "page-message";
-    document.querySelector("main")?.prepend(box);
+    const status = find("firebase-status");
+    if (status) status.after(box);
+    else document.querySelector("main")?.prepend(box);
   }
   box.textContent = text;
 }
@@ -62,7 +66,99 @@ function firebaseError(err) {
   return messages[err.code] || err.message || "Something went wrong.";
 }
 
-// Authenticated API request helper
+// Direct Firestore fallback when backend/serviceAccountKey.json is not configured
+async function firestoreApi(path, method, data) {
+  const uid = auth.currentUser.uid;
+  const [, resource, id] = path.split("/");
+
+  if (resource === "users") {
+    if (method === "GET") {
+      const snap = await getDocs(collection(db, "users"));
+      return snap.docs.map((d) => {
+        const u = d.data();
+        return {
+          uid: d.id, name: u.name || "", college: u.college || "", bio: u.bio || "",
+          skillsOffered: Array.isArray(u.skillsOffered) ? u.skillsOffered : [],
+          skillsWanted: Array.isArray(u.skillsWanted) ? u.skillsWanted : []
+        };
+      });
+    }
+    const refDoc = doc(db, "users", id || uid);
+    if (method === "DELETE") {
+      const [sentSnap, recvSnap] = await Promise.all([
+        getDocs(query(collection(db, "requests"), where("senderId", "==", uid))),
+        getDocs(query(collection(db, "requests"), where("receiverId", "==", uid)))
+      ]);
+      await Promise.all(sentSnap.docs.concat(recvSnap.docs).map((d) => deleteDoc(d.ref)));
+      await deleteDoc(refDoc);
+      await deleteUser(auth.currentUser);
+      return { deleted: true };
+    }
+    const existingSnap = await getDoc(refDoc);
+    const existing = existingSnap.exists() ? existingSnap.data() : {};
+    const merged = {
+      name: String((data?.name ?? existing.name ?? auth.currentUser.email) || "Student").trim().slice(0, 60),
+      college: String(data?.college ?? existing.college ?? "").trim().slice(0, 100),
+      bio: String(data?.bio ?? existing.bio ?? "").trim().slice(0, 300),
+      skillsOffered: Array.isArray(data?.skillsOffered) ? data.skillsOffered : (Array.isArray(existing.skillsOffered) ? existing.skillsOffered : []),
+      skillsWanted: Array.isArray(data?.skillsWanted) ? data.skillsWanted : (Array.isArray(existing.skillsWanted) ? existing.skillsWanted : [])
+    };
+    if (!existingSnap.exists() && auth.currentUser.email) merged.email = auth.currentUser.email;
+    await setDoc(refDoc, merged, { merge: true });
+    return { uid: id || uid, ...existing, ...merged };
+  }
+
+  if (resource === "requests") {
+    if (method === "GET") {
+      const [sentSnap, recvSnap] = await Promise.all([
+        getDocs(query(collection(db, "requests"), where("senderId", "==", uid))),
+        getDocs(query(collection(db, "requests"), where("receiverId", "==", uid)))
+      ]);
+      const all = {};
+      for (const d of sentSnap.docs.concat(recvSnap.docs)) all[d.id] = { id: d.id, ...d.data() };
+      return Object.values(all);
+    }
+    if (method === "POST") {
+      const [senderSnap, recvSnap, sentSnap, inSnap] = await Promise.all([
+        getDoc(doc(db, "users", uid)),
+        getDoc(doc(db, "users", data.receiverId)),
+        getDocs(query(collection(db, "requests"), where("senderId", "==", uid))),
+        getDocs(query(collection(db, "requests"), where("receiverId", "==", uid)))
+      ]);
+      const duplicate = sentSnap.docs.some((d) => d.data().status === "pending" && d.data().receiverId === data.receiverId) ||
+        inSnap.docs.some((d) => d.data().status === "pending" && d.data().senderId === data.receiverId);
+      if (duplicate) throw new Error("A pending request already exists with this student.");
+
+      const reqDoc = {
+        senderId: uid,
+        senderName: (senderSnap.exists() && senderSnap.data().name) || user?.name || "Student",
+        receiverId: data.receiverId,
+        receiverName: (recvSnap.exists() && recvSnap.data().name) || "Student",
+        skillOffered: data.skillOffered,
+        skillRequested: data.skillRequested,
+        preferredDate: data.preferredDate,
+        preferredTime: data.preferredTime,
+        mode: data.mode,
+        message: data.message || "",
+        status: "pending",
+        timestamp: serverTimestamp()
+      };
+      const saved = await addDoc(collection(db, "requests"), reqDoc);
+      return { id: saved.id, ...reqDoc };
+    }
+    if (method === "PUT") {
+      await updateDoc(doc(db, "requests", id), { status: data.status });
+      return { id, status: data.status };
+    }
+    if (method === "DELETE") {
+      await deleteDoc(doc(db, "requests", id));
+      return { id, deleted: true };
+    }
+  }
+  throw new Error("Unsupported route.");
+}
+
+// Authenticated API request helper (uses Express when Admin SDK is ready, otherwise Firestore)
 async function api(path, method = "GET", data = null) {
   if (!auth.currentUser) throw new Error("Please log in.");
   const token = await auth.currentUser.getIdToken();
@@ -73,6 +169,9 @@ async function api(path, method = "GET", data = null) {
   }
 
   const res = await fetch(apiUrl + "/api" + path, options);
+  if (res.status === 503) {
+    return firestoreApi(path, method, data);
+  }
   const text = await res.text();
   let result = {};
   if (text) {
@@ -87,7 +186,9 @@ async function showSetupStatus() {
   try {
     const res = await fetch(apiUrl + "/api/status");
     const data = await res.json();
-    if (!data.ready && find("firebase-status")) find("firebase-status").textContent = data.message;
+    if (!data.ready && find("firebase-status")) {
+      find("firebase-status").textContent = "Using direct Firebase connection (add backend/serviceAccountKey.json for Express Admin mode).";
+    }
   } catch (err) {
     console.error("Could not check Firebase setup:", err);
   }
@@ -546,18 +647,43 @@ function setupFiles() {
       const file = find("cloud-file").files[0];
       if (!file) return (find("file-message").textContent = "Choose a file.");
       if (file.size > 5 * 1024 * 1024) return (find("file-message").textContent = "Choose a file smaller than 5 MB.");
+      find("file-message").textContent = "Uploading...";
+
+      let downloadUrl = "";
       try {
         const fileRef = ref(storage, "files/" + auth.currentUser.uid + "/" + file.name);
         await uploadBytes(fileRef, file);
-        const link = find("cloud-download");
-        link.href = await getDownloadURL(fileRef);
-        link.target = "_blank";
-        link.rel = "noopener";
-        link.hidden = false;
-        find("file-message").textContent = "File uploaded.";
-      } catch {
-        find("file-message").textContent = "Cloud upload failed.";
+        downloadUrl = await getDownloadURL(fileRef);
+      } catch (storageErr) {
+        console.warn("Firebase Storage unavailable, using Express file fallback:", storageErr.code || storageErr.message);
+        try {
+          const token = await auth.currentUser.getIdToken();
+          const res = await fetch(apiUrl + "/api/files", {
+            method: "POST",
+            headers: {
+              "Authorization": "Bearer " + token,
+              "x-user-id": auth.currentUser.uid,
+              "x-file-name": encodeURIComponent(file.name),
+              "Content-Type": file.type || "application/octet-stream"
+            },
+            body: file
+          });
+          const data = await res.json();
+          if (!res.ok || !data.url) throw new Error(data.error || "Upload failed");
+          downloadUrl = apiUrl + data.url;
+        } catch (err) {
+          find("file-message").textContent = "Cloud upload failed: " + err.message;
+          return;
+        }
       }
+
+      const link = find("cloud-download");
+      link.href = downloadUrl;
+      link.download = file.name;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.hidden = false;
+      find("file-message").textContent = "File uploaded.";
     };
   }
 
@@ -589,13 +715,19 @@ async function setupAdvice() {
 function setupOtherApis() {
   if (find("country-button")) {
     find("country-button").onclick = async () => {
-      const name = find("country-name").value.trim();
-      if (!name) return (find("country-result").textContent = "Enter a country name.");
+      const raw = find("country-name").value.trim();
+      if (!raw) return (find("country-result").textContent = "Enter a country name.");
+      const aliases = { uk: "united kingdom", usa: "united states", us: "united states", uae: "united arab emirates" };
+      const country = aliases[raw.toLowerCase()] || raw;
       try {
-        const res = await fetch("https://restcountries.com/v3.1/name/" + encodeURIComponent(name));
+        const res = await fetch("https://countriesnow.space/api/v0.1/countries/capital", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ country })
+        });
         const data = await res.json();
-        if (!res.ok || !Array.isArray(data) || !data.length) throw new Error();
-        find("country-result").textContent = data[0].name.common + ", capital " + (data[0].capital?.[0] || "Unknown");
+        if (!res.ok || data.error || !data.data?.name) throw new Error();
+        find("country-result").textContent = data.data.name + ", capital " + (data.data.capital || "Unknown");
       } catch {
         find("country-result").textContent = "Country not found.";
       }

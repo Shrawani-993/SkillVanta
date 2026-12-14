@@ -23,7 +23,7 @@ SkillVanta is a peer-to-peer student skill-sharing web application built with HT
    - **Cloud Storage:** Upload files (<= 5 MB) to `files/<uid>/<filename>` and generate download links via Firebase Storage.
 7. **External API Integration (3 APIs):**
    - Advice Slip API (`https://api.adviceslip.com/advice`)
-   - REST Countries API (`https://restcountries.com/v3.1/name/...`)
+   - CountriesNow API (`https://countriesnow.space/api/v0.1/countries/capital`)
    - Open-Meteo Geocoding & Weather API (`geocoding-api.open-meteo.com` and `api.open-meteo.com`)
 8. **Error Handling & Exception Management:** `try/catch` blocks across frontend and backend (`simple()` async error wrapper), Firebase Auth error mapping (`firebaseError()`), input validation, malformed JSON handling (`400`), auth guards (`401`/`403`), missing resource checks (`404`), duplicate request checks (`409`), and setup status checks (`503`).
 
@@ -51,7 +51,9 @@ SkillVanta is a peer-to-peer student skill-sharing web application built with HT
 | Imported profile message disappeared immediately | `location.reload()` cleared `"Profile imported."` before the user could see it | Updated UI in place (`showHeader()`, `showDashboard()`) and validated JSON structure and `name` |
 | Unstyled skill tags & hidden download button override | `app.js` missed `.skill-tag`/`.tag-list` classes and `.button` overrode `[hidden]` | Used shared `renderTags()` helper in `app.js` and added `[hidden] { display: none !important; }` in `style.css` |
 | Weak server validation & missing `.env` / JSON parse error handling | `POST /api/users/:id` skipped field limits, `.env` vars were ignored, bad JSON returned HTML | Added `parseProfile()`, `.env` loading, JSON parse error handler, and chunked batch deletes in `backend/server.js` |
-| Missing `serviceAccountKey.json` returned HTML/500 error | Express lacked a setup check | `/api/status` reports setup state (`200`), and protected `/api/*` routes return JSON `503` with clear setup instructions |
+| Missing `serviceAccountKey.json` returned HTML/500 error | Express lacked a setup check | `/api/status` reports setup state (`200`), protected `/api/*` routes return JSON `503`, and `app.js` falls back to direct Firestore (`firestoreApi()`) |
+| Country search returned `"Country not found."` for `india` | `restcountries.com/v3.1` endpoint was deprecated and returned `countries.version_deprecated` | Switched Country search in `app.js` to `countriesnow.space/api/v0.1/countries/capital` |
+| Cloud file upload showed `"Cloud upload failed."` | Firebase Storage bucket was not enabled (`404 Not Found`) | Added Express `/api/files` upload/download fallback (<= 5 MB) in `backend/server.js` and `app.js` when Firebase Storage fails |
 
 ## Verification
 

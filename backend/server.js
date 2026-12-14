@@ -56,6 +56,52 @@ app.get("/api/status", (req, res) => {
   });
 });
 
+// Fallback cloud file upload & download (used when Firebase Storage bucket is not enabled)
+const uploadDir = path.join(__dirname, "uploads");
+const safePart = (value) => path.basename(String(value || "")).replace(/[^a-zA-Z0-9._-]/g, "_");
+
+app.post("/api/files", express.raw({ limit: "5mb", type: "*/*" }), async (req, res) => {
+  try {
+    let uid = safePart(req.headers["x-user-id"]);
+    if (adminReady) {
+      const header = req.headers.authorization || "";
+      const token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
+      if (!token) return res.status(401).json({ error: "Please log in." });
+      const decoded = await getAuth().verifyIdToken(token);
+      uid = safePart(decoded.uid);
+    }
+    const rawName = decodeURIComponent(String(req.headers["x-file-name"] || "file"));
+    const fileName = safePart(rawName) || "file";
+    if (!uid || uid.length < 4 || !Buffer.isBuffer(req.body) || req.body.length === 0) {
+      return res.status(400).json({ error: "Invalid file upload." });
+    }
+    const userDir = path.join(uploadDir, uid);
+    fs.mkdirSync(userDir, { recursive: true });
+    fs.writeFileSync(path.join(userDir, fileName), req.body);
+    res.status(201).json({
+      url: "/api/files/" + encodeURIComponent(uid) + "/" + encodeURIComponent(fileName)
+    });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ error: "Could not save file." });
+  }
+});
+
+app.get("/api/files/:uid/:name", (req, res) => {
+  const uid = safePart(req.params.uid);
+  const name = safePart(req.params.name);
+  const filePath = path.join(uploadDir, uid, name);
+  if (!fs.existsSync(filePath)) return res.status(404).send("File not found.");
+  res.download(filePath, name);
+});
+
+app.use((err, req, res, next) => {
+  if (err && err.type === "entity.too.large") {
+    return res.status(413).json({ error: "Choose a file smaller than 5 MB." });
+  }
+  next(err);
+});
+
 // Verify Firebase ID token on all protected /api routes
 async function checkLogin(req, res, next) {
   if (!adminReady) {
