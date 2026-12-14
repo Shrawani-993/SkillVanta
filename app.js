@@ -15,8 +15,11 @@ let user = null;
 let students = [];
 let received = [];
 let sent = [];
+let signingUp = false;
 let page = document.body.dataset.page;
-let apiUrl = "";
+let apiUrl = (location.port && location.port !== "5000")
+  ? "http://" + (location.hostname || "localhost") + ":5000"
+  : "";
 
 function find(id) {
   return document.getElementById(id);
@@ -54,8 +57,12 @@ function firebaseError(error) {
   let code = error.code || "";
   let messages = {
     "auth/email-already-in-use": "An account already uses this email.",
+    "auth/invalid-email": "Enter a valid email address.",
     "auth/weak-password": "Use a stronger password with at least 6 characters.",
     "auth/invalid-credential": "Email or password is incorrect.",
+    "auth/user-not-found": "No account found with this email.",
+    "auth/wrong-password": "Email or password is incorrect.",
+    "auth/missing-password": "Enter your password.",
     "auth/network-request-failed": "Network problem. Check your internet connection.",
     "auth/too-many-requests": "Too many tries. Please wait and try again."
   };
@@ -106,13 +113,14 @@ function showHeader() {
     <a href="index.html">Home</a>
     <a href="explore.html">Explore</a>
     <a href="dashboard.html">Dashboard</a>
+    <a href="profile.html">Profile</a>
     <a href="requests.html">Requests</a>`;
   let buttons = `
     <a href="login.html">Log in</a>
     <a class="button" href="signup.html">Sign up</a>`;
   if (user) {
     buttons = `
-      <a href="dashboard.html">${escapeText(user.name || "Student")}</a>
+      <a href="profile.html">${escapeText(user.name || "Student")}</a>
       <button id="logout" type="button">Log out</button>`;
   }
   header.innerHTML = `
@@ -147,61 +155,70 @@ async function login(form) {
 async function signup(form) {
   let data = new FormData(form);
   let profile = {
-    name: String(data.get("name")).trim(),
-    college: String(data.get("college")).trim(),
+    name: String(data.get("name") || "").trim().slice(0, 60),
+    college: String(data.get("college") || "").trim().slice(0, 100),
     bio: "",
     skillsOffered: skills(data.get("teaching")),
     skillsWanted: skills(data.get("learning"))
   };
+  if (!profile.name || !profile.college) {
+    find("signup-message").textContent = "Please enter your name and college.";
+    return;
+  }
+
   let account;
-
+  signingUp = true;
   try {
-    account = await createUserWithEmailAndPassword(auth, data.get("email"), data.get("password"));
-  } catch (error) {
-    find("signup-message").textContent = firebaseError(error);
-    return;
-  }
-
-  let saved = false;
-  let saveError = null;
-  for (let attempt = 0; attempt < 2 && !saved; attempt++) {
     try {
-      await setDoc(doc(db, "users", account.user.uid), {
-        ...profile,
-        email: String(data.get("email")).trim(),
-        createdAt: serverTimestamp()
-      });
-      saved = true;
+      account = await createUserWithEmailAndPassword(auth, String(data.get("email") || "").trim(), data.get("password"));
     } catch (error) {
-      saveError = error;
-      console.error("Profile save failed:", error);
+      find("signup-message").textContent = firebaseError(error);
+      return;
     }
-  }
 
-  if (!saved) {
-    try {
-      await api("/users/" + account.user.uid, "POST", {
-        ...profile,
-        email: String(data.get("email")).trim()
-      });
-      saved = true;
-    } catch (error) {
-      saveError = error;
+    let saved = false;
+    let saveError = null;
+    for (let attempt = 0; attempt < 2 && !saved; attempt++) {
+      try {
+        await setDoc(doc(db, "users", account.user.uid), {
+          ...profile,
+          email: String(data.get("email") || "").trim(),
+          createdAt: serverTimestamp()
+        });
+        saved = true;
+      } catch (error) {
+        saveError = error;
+        console.error("Profile save failed:", error);
+      }
     }
-  }
 
-  if (!saved) {
-    try {
-      await deleteUser(account.user);
-    } catch (error) {
-      console.error("Could not clean up incomplete account:", error);
+    if (!saved) {
+      try {
+        await api("/users/" + account.user.uid, "POST", {
+          ...profile,
+          email: String(data.get("email") || "").trim()
+        });
+        saved = true;
+      } catch (error) {
+        saveError = error;
+      }
     }
-    find("signup-message").textContent =
-      "Your profile could not be saved. No account was created. Please try again.";
-    console.error(saveError);
-    return;
+
+    if (!saved) {
+      try {
+        await deleteUser(account.user);
+      } catch (error) {
+        console.error("Could not clean up incomplete account:", error);
+      }
+      find("signup-message").textContent =
+        "Your profile could not be saved. No account was created. Please try again.";
+      console.error(saveError);
+      return;
+    }
+    location.href = "dashboard.html";
+  } finally {
+    signingUp = false;
   }
-  location.href = "dashboard.html";
 }
 
 async function loadUsers() {
@@ -223,54 +240,80 @@ async function loadUsers() {
   }
 }
 
+const CATEGORY_KEYWORDS = {
+  Programming: [
+    "programming", "python", "java", "c++", "c#", "javascript", "typescript",
+    "coding", "dsa", "algorithm", "rust", "go", "kotlin", "swift", "ruby", "c"
+  ],
+  Web: [
+    "web", "html", "css", "react", "node", "express", "angular", "vue",
+    "frontend", "backend", "fullstack", "next", "django", "flask", "php", "api"
+  ],
+  Database: [
+    "database", "sql", "mysql", "postgres", "postgresql", "mongodb", "firestore",
+    "firebase", "oracle", "redis", "sqlite", "nosql"
+  ],
+  Design: [
+    "design", "ui", "ux", "figma", "photoshop", "illustrator", "canva",
+    "graphic", "sketch", "wireframe"
+  ]
+};
+
+function matchesCategory(skillList, category) {
+  let normalized = skillList.map(function (s) { return String(s).toLowerCase(); });
+  if (category === "All") return true;
+  if (category === "Other") {
+    return !Object.keys(CATEGORY_KEYWORDS).some(function (known) {
+      return matchesCategory(normalized, known);
+    });
+  }
+  let keywords = CATEGORY_KEYWORDS[category] || [category.toLowerCase()];
+  return normalized.some(function (skill) {
+    return keywords.some(function (keyword) {
+      if (keyword.length <= 2) return skill === keyword;
+      return skill.includes(keyword);
+    });
+  });
+}
+
 function showExplore() {
   let grid = find("student-grid");
   if (!grid) return;
-  let search = find("student-search").value.toLowerCase();
+  let search = find("student-search").value.trim().toLowerCase();
   let categoryButton = document.querySelector(".filter.active");
   let category = categoryButton ? categoryButton.textContent : "All";
   let html = "";
   let count = 0;
-  let knownCategories = ["Programming", "Web", "Database", "Design"];
 
   for (let person of students) {
-    if (person.id === auth.currentUser.uid) continue;
+    if (auth.currentUser && person.id === auth.currentUser.uid) continue;
     let text = [person.name, person.college, person.bio, ...person.skillsOffered, ...person.skillsWanted].join(" ").toLowerCase();
     if (search && !text.includes(search)) continue;
 
-    let allSkills = person.skillsOffered.concat(person.skillsWanted).join(" ").toLowerCase();
-    if (category !== "All") {
-      if (category === "Other") {
-        let matchesKnown = knownCategories.some(function (name) {
-          return allSkills.includes(name.toLowerCase());
-        });
-        if (matchesKnown) continue;
-      } else if (!allSkills.includes(category.toLowerCase())) {
-        continue;
-      }
-    }
+    let allSkills = person.skillsOffered.concat(person.skillsWanted);
+    if (!matchesCategory(allSkills, category)) continue;
 
     count++;
     let teach = person.skillsOffered.map(function (item) {
-      return `<span>${escapeText(item)}</span>`;
-    }).join("");
+      return `<span class="skill-tag">${escapeText(item)}</span>`;
+    }).join(" ");
     let learn = person.skillsWanted.map(function (item) {
-      return `<span>${escapeText(item)}</span>`;
-    }).join("");
+      return `<span class="skill-tag">${escapeText(item)}</span>`;
+    }).join(" ");
 
     html += `
       <article class="card">
         <h3>${escapeText(person.name)}</h3>
         <p>${escapeText(person.college || "Student")}</p>
-        <p>Can teach: ${teach || "None"}</p>
-        <p>Wants: ${learn || "None"}</p>
+        <div class="tag-list"><b>Can teach:</b> ${teach || "None"}</div>
+        <div class="tag-list"><b>Wants:</b> ${learn || "None"}</div>
         <a class="button" href="profile.html?id=${encodeURIComponent(person.id)}">View profile</a>
         <button class="book" data-id="${escapeText(person.id)}">Book session</button>
       </article>`;
   }
 
   grid.innerHTML = html || "<p>No students found.</p>";
-  find("results-count").textContent = count + " students";
+  find("results-count").textContent = count + (count === 1 ? " student" : " students");
   document.querySelectorAll(".book").forEach(function (button) {
     button.onclick = function () {
       openBooking(button.dataset.id);
@@ -282,8 +325,11 @@ function makeFilters() {
   let box = find("category-filters");
   if (!box) return;
   let names = ["All", "Programming", "Web", "Database", "Design", "Other"];
-  box.innerHTML = names.map(function (name, index) {
-    return `<button class="filter ${index === 0 ? "active" : ""}" type="button">${name}</button>`;
+  let requested = new URLSearchParams(location.search).get("category");
+  let initial = names.includes(requested) ? requested : "All";
+
+  box.innerHTML = names.map(function (name) {
+    return `<button class="filter ${name === initial ? "active" : ""}" type="button">${name}</button>`;
   }).join("");
   box.onclick = function (event) {
     if (!event.target.classList.contains("filter")) return;
@@ -313,7 +359,7 @@ function openBooking(receiverId) {
         <h2>Book a session with ${escapeText(person.name)}</h2>
         <form id="booking-form">
           <label>Skill I will teach
-            <input name="skillOffered" required maxlength="30" value="${escapeText((user.skillsOffered || [])[0] || "")}">
+            <input name="skillOffered" required maxlength="30" value="${escapeText((user && user.skillsOffered || [])[0] || "")}">
           </label>
           <label>Skill I want to learn
             <input name="skillRequested" required maxlength="30" value="${escapeText((person.skillsOffered || [])[0] || "")}">
@@ -342,6 +388,9 @@ function openBooking(receiverId) {
 
   find("close-booking").onclick = function () {
     find("booking-modal").remove();
+  };
+  find("booking-modal").onclick = function (event) {
+    if (event.target === find("booking-modal")) find("booking-modal").remove();
   };
   find("booking-form").onsubmit = async function (event) {
     event.preventDefault();
@@ -375,6 +424,7 @@ async function loadRequests() {
     console.error(error);
     received = [];
     sent = [];
+    showMessage(error.message);
   }
   showRequests();
   showDashboard();
@@ -413,6 +463,8 @@ function showRequests() {
 
 function requestCard(item, isReceived) {
   let name = isReceived ? item.senderName : item.receiverName;
+  let offeredLabel = isReceived ? "They teach" : "You teach";
+  let requestedLabel = isReceived ? "They want to learn" : "You want to learn";
   let actions = "";
   if (isReceived && item.status === "pending") {
     actions = `
@@ -424,8 +476,8 @@ function requestCard(item, isReceived) {
   return `
     <article class="request-card">
       <strong>${escapeText(name)}</strong>
-      <p>Skill I teach: ${escapeText(item.skillOffered)}</p>
-      <p>Skill I want: ${escapeText(item.skillRequested)}</p>
+      <p>${offeredLabel}: ${escapeText(item.skillOffered)}</p>
+      <p>${requestedLabel}: ${escapeText(item.skillRequested)}</p>
       <p>Date: ${escapeText(item.preferredDate || "Not set")}</p>
       <p>Time: ${escapeText(item.preferredTime || "Not set")}</p>
       <p>Mode: ${escapeText(item.mode || "Not set")}</p>
@@ -458,11 +510,17 @@ function showProfile() {
         <button type="submit">Save profile</button>
       </form><p id="profile-message"></p>`;
   } else {
+    let teachTags = (person.skillsOffered || []).map(function (item) {
+      return `<span class="skill-tag">${escapeText(item)}</span>`;
+    }).join(" ");
+    let learnTags = (person.skillsWanted || []).map(function (item) {
+      return `<span class="skill-tag">${escapeText(item)}</span>`;
+    }).join(" ");
     content = `
       <p><b>College:</b> ${escapeText(person.college || "Student")}</p>
       <p><b>About:</b> ${escapeText(person.bio || "No details")}</p>
-      <p><b>Can teach:</b> ${(person.skillsOffered || []).map(escapeText).join(", ") || "None"}</p>
-      <p><b>Wants:</b> ${(person.skillsWanted || []).map(escapeText).join(", ") || "None"}</p>
+      <div class="tag-list"><b>Can teach:</b> ${teachTags || "None"}</div>
+      <div class="tag-list"><b>Wants:</b> ${learnTags || "None"}</div>
       <button id="profile-request">Book session</button>`;
   }
   box.innerHTML = `<h1>${escapeText(person.name)}</h1>${content}`;
@@ -474,12 +532,16 @@ async function saveProfile(event) {
   event.preventDefault();
   let data = new FormData(event.target);
   let updates = {
-    name: data.get("name").trim(),
-    college: data.get("college").trim(),
-    bio: data.get("bio").trim(),
+    name: String(data.get("name") || "").trim(),
+    college: String(data.get("college") || "").trim(),
+    bio: String(data.get("bio") || "").trim(),
     skillsOffered: skills(data.get("teach")),
     skillsWanted: skills(data.get("learn"))
   };
+  if (!updates.name) {
+    find("profile-message").textContent = "Name is required.";
+    return;
+  }
   try {
     user = await api("/users/" + auth.currentUser.uid, "PUT", updates);
     user.id = user.uid;
@@ -491,16 +553,23 @@ async function saveProfile(event) {
   }
 }
 
+function renderSkillTags(list) {
+  if (!list || !list.length) return "None";
+  return `<div class="tag-list">${list.map(function (item) {
+    return `<span class="skill-tag">${escapeText(item)}</span>`;
+  }).join(" ")}</div>`;
+}
+
 function showDashboard() {
   if (page !== "dashboard") return;
   if (find("welcome-heading")) find("welcome-heading").textContent = "Welcome, " + (user ? user.name : "Student");
   if (find("dashboard-profile")) {
     find("dashboard-profile").innerHTML = `
-      <h2>${escapeText(user.name)}</h2>
-      <p>${escapeText(user.college || "Student")}</p>`;
+      <h2>${escapeText(user ? user.name : "Student")}</h2>
+      <p>${escapeText((user && user.college) || "Student")}</p>`;
   }
-  find("teach-skills").innerHTML = (user.skillsOffered || []).map(escapeText).join(", ") || "None";
-  find("learn-skills").innerHTML = (user.skillsWanted || []).map(escapeText).join(", ") || "None";
+  find("teach-skills").innerHTML = renderSkillTags(user && user.skillsOffered);
+  find("learn-skills").innerHTML = renderSkillTags(user && user.skillsWanted);
 
   let today = new Date();
   let todayText = today.getFullYear() + "-" +
@@ -509,6 +578,10 @@ function showDashboard() {
   let accepted = received.concat(sent).filter(function (item) {
     return item.status === "accepted" &&
       (!item.preferredDate || item.preferredDate >= todayText);
+  }).sort(function (a, b) {
+    return String(a.preferredDate + " " + a.preferredTime).localeCompare(
+      String(b.preferredDate + " " + b.preferredTime)
+    );
   });
   find("connection-count").textContent = accepted.length;
   find("dashboard-requests").innerHTML = received.filter(function (item) {
@@ -520,11 +593,15 @@ function showDashboard() {
   let upcoming = find("upcoming-sessions");
   if (upcoming) {
     upcoming.innerHTML = accepted.map(function (item) {
-      let otherName = item.senderId === auth.currentUser.uid ? item.receiverName : item.senderName;
+      let isSender = auth.currentUser && item.senderId === auth.currentUser.uid;
+      let otherName = isSender ? item.receiverName : item.senderName;
+      let swapText = isSender
+        ? "You teach " + item.skillOffered + " / Learn " + item.skillRequested
+        : "They teach " + item.skillOffered + " / You teach " + item.skillRequested;
       return `
         <article class="request-card">
           <strong>${escapeText(otherName)}</strong>
-          <p>${escapeText(item.skillOffered)} - ${escapeText(item.skillRequested)}</p>
+          <p>${escapeText(swapText)}</p>
           <p>${escapeText(item.preferredDate)} at ${escapeText(item.preferredTime)} (${escapeText(item.mode)})</p>
         </article>`;
     }).join("") || "<p>No upcoming sessions.</p>";
@@ -536,6 +613,8 @@ async function updateSkills(field, text) {
   try {
     user = await api("/users/" + auth.currentUser.uid, "PUT", { [field]: newList });
     user.id = user.uid;
+    let index = students.findIndex(function (s) { return s.id === user.id; });
+    if (index >= 0) students[index] = user;
     showDashboard();
   } catch (error) {
     showMessage(error.message);
@@ -545,38 +624,57 @@ async function updateSkills(field, text) {
 function setupFiles() {
   if (find("export-profile")) {
     find("export-profile").onclick = function () {
+      if (!user) return;
       let data = JSON.stringify({
         name: user.name,
-        college: user.college,
-        bio: user.bio,
-        skillsOffered: user.skillsOffered,
-        skillsWanted: user.skillsWanted
+        college: user.college || "",
+        bio: user.bio || "",
+        skillsOffered: user.skillsOffered || [],
+        skillsWanted: user.skillsWanted || []
       }, null, 2);
+      let url = URL.createObjectURL(new Blob([data], { type: "application/json" }));
       let link = document.createElement("a");
-      link.href = URL.createObjectURL(new Blob([data]));
+      link.href = url;
       link.download = "profile.json";
       link.click();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
     };
   }
   if (find("import-profile")) {
     find("import-profile").onchange = function () {
-      let file = this.files[0];
+      let input = this;
+      let file = input.files[0];
       if (!file) return;
       let reader = new FileReader();
       reader.onload = async function () {
         try {
           let data = JSON.parse(reader.result);
-          await api("/users/" + auth.currentUser.uid, "PUT", {
-            name: data.name || "",
-            college: data.college || "",
-            bio: data.bio || "",
-            skillsOffered: Array.isArray(data.skillsOffered) ? data.skillsOffered : [],
-            skillsWanted: Array.isArray(data.skillsWanted) ? data.skillsWanted : []
+          if (!data || typeof data !== "object" || Array.isArray(data)) {
+            throw new Error("Invalid profile JSON.");
+          }
+          let importedName = typeof data.name === "string" && data.name.trim()
+            ? data.name.trim().slice(0, 60)
+            : (user && user.name) || "";
+          if (!importedName) throw new Error("Profile name is missing.");
+
+          let updated = await api("/users/" + auth.currentUser.uid, "PUT", {
+            name: importedName,
+            college: typeof data.college === "string" ? data.college.trim().slice(0, 100) : "",
+            bio: typeof data.bio === "string" ? data.bio.trim().slice(0, 300) : "",
+            skillsOffered: Array.isArray(data.skillsOffered) ? skills(data.skillsOffered.join(",")) : [],
+            skillsWanted: Array.isArray(data.skillsWanted) ? skills(data.skillsWanted.join(",")) : []
           });
+          user = updated;
+          user.id = user.uid;
+          showHeader();
+          showDashboard();
           showMessage("Profile imported.");
-          location.reload();
         } catch (error) {
-          showMessage("Could not read the profile file.");
+          showMessage(error.message && error.message !== "Unexpected token"
+            ? error.message
+            : "Could not read the profile file.");
+        } finally {
+          input.value = "";
         }
       };
       reader.readAsText(file);
@@ -585,7 +683,10 @@ function setupFiles() {
   if (find("cloud-upload")) {
     find("cloud-upload").onclick = async function () {
       let file = find("cloud-file").files[0];
-      if (!file) return showMessage("Choose a file.");
+      if (!file) {
+        find("file-message").textContent = "Choose a file.";
+        return;
+      }
       if (file.size > 5 * 1024 * 1024) {
         find("file-message").textContent = "Choose a file smaller than 5 MB.";
         return;
@@ -594,8 +695,11 @@ function setupFiles() {
         let fileRef = ref(storage, "files/" + auth.currentUser.uid + "/" + file.name);
         await uploadBytes(fileRef, file);
         let url = await getDownloadURL(fileRef);
-        find("cloud-download").href = url;
-        find("cloud-download").hidden = false;
+        let downloadLink = find("cloud-download");
+        downloadLink.href = url;
+        downloadLink.target = "_blank";
+        downloadLink.rel = "noopener";
+        downloadLink.hidden = false;
         find("file-message").textContent = "File uploaded.";
       } catch (error) {
         find("file-message").textContent = "Cloud upload failed.";
@@ -618,7 +722,9 @@ async function setupAdvice() {
   if (page !== "dashboard" || !find("advice-result")) return;
   try {
     let answer = await fetch("https://api.adviceslip.com/advice");
+    if (!answer.ok) throw new Error("Advice request failed");
     let data = await answer.json();
+    if (!data.slip || !data.slip.advice) throw new Error("No advice returned");
     find("advice-result").textContent = data.slip.advice;
   } catch (error) {
     find("advice-result").textContent = "Advice unavailable.";
@@ -628,10 +734,15 @@ async function setupAdvice() {
 function setupOtherApis() {
   if (find("country-button")) {
     find("country-button").onclick = async function () {
-      let name = find("country-name").value;
+      let name = find("country-name").value.trim();
+      if (!name) {
+        find("country-result").textContent = "Enter a country name.";
+        return;
+      }
       try {
         let answer = await fetch("https://restcountries.com/v3.1/name/" + encodeURIComponent(name));
         let data = await answer.json();
+        if (!answer.ok || !Array.isArray(data) || !data.length) throw new Error("Not found");
         find("country-result").textContent =
           data[0].name.common + ", capital " + (data[0].capital ? data[0].capital[0] : "Unknown");
       } catch (error) {
@@ -641,18 +752,26 @@ function setupOtherApis() {
   }
   if (find("weather-button")) {
     find("weather-button").onclick = async function () {
-      let city = find("city-name").value;
+      let city = find("city-name").value.trim();
+      if (!city) {
+        find("weather-result").textContent = "Enter a city name.";
+        return;
+      }
       try {
         let placeAnswer = await fetch(
           "https://geocoding-api.open-meteo.com/v1/search?name=" + encodeURIComponent(city) + "&count=1"
         );
         let placeData = await placeAnswer.json();
+        if (!placeAnswer.ok || !placeData.results || !placeData.results.length) {
+          throw new Error("City not found");
+        }
         let place = placeData.results[0];
         let weatherAnswer = await fetch(
           "https://api.open-meteo.com/v1/forecast?latitude=" +
           place.latitude + "&longitude=" + place.longitude + "&current=temperature_2m"
         );
         let weatherData = await weatherAnswer.json();
+        if (!weatherAnswer.ok || !weatherData.current) throw new Error("Weather unavailable");
         find("weather-result").textContent =
           place.name + ": " + weatherData.current.temperature_2m + " C";
       } catch (error) {
@@ -690,16 +809,27 @@ if (find("signup-form")) {
     signup(event.target);
   };
 }
+function addSkillPrompt(field, promptText) {
+  if (!user) return;
+  let current = user[field] || [];
+  if (current.length >= 12) {
+    showMessage("You can have up to 12 skills in each list.");
+    return;
+  }
+  let name = prompt(promptText);
+  if (!name) return;
+  name = name.trim();
+  if (!name) return;
+  updateSkills(field, current.concat(name).join(","));
+}
 if (find("add-teach-skill")) {
-  find("add-teach-skill").onclick = async function () {
-    let name = prompt("Skill to teach?");
-    if (name) updateSkills("skillsOffered", (user.skillsOffered || []).concat(name).join(","));
+  find("add-teach-skill").onclick = function () {
+    addSkillPrompt("skillsOffered", "Skill to teach?");
   };
 }
 if (find("add-learn-skill")) {
-  find("add-learn-skill").onclick = async function () {
-    let name = prompt("Skill to learn?");
-    if (name) updateSkills("skillsWanted", (user.skillsWanted || []).concat(name).join(","));
+  find("add-learn-skill").onclick = function () {
+    addSkillPrompt("skillsWanted", "Skill to learn?");
   };
 }
 
@@ -711,6 +841,8 @@ setupOtherApis();
 showSetupStatus();
 
 onAuthStateChanged(auth, async function (firebaseUser) {
+  if (signingUp) return;
+
   if (!firebaseUser) {
     user = null;
     if (["dashboard", "explore", "profile", "requests"].includes(page)) {

@@ -16,8 +16,13 @@ a {
 
 button,
 input,
-textarea {
+textarea,
+select {
   font: inherit;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 button,

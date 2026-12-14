@@ -7,21 +7,40 @@ const { cert, initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
 
-let keyFile = path.join(__dirname, "serviceAccountKey.json");
+// Load optional .env file without extra dependencies
+let envFile = path.join(__dirname, "..", ".env");
+if (fs.existsSync(envFile) && typeof process.loadEnvFile === "function") {
+  process.loadEnvFile(envFile);
+}
+
+let configuredKey = process.env.FIREBASE_SERVICE_ACCOUNT_PATH;
+let keyFile = configuredKey
+  ? path.resolve(__dirname, "..", configuredKey)
+  : path.join(__dirname, "serviceAccountKey.json");
 let db = null;
 let adminReady = false;
 
 if (fs.existsSync(keyFile)) {
-  initializeApp({ credential: cert(require(keyFile)) });
-  db = getFirestore();
-  adminReady = true;
+  try {
+    initializeApp({ credential: cert(require(keyFile)) });
+    db = getFirestore();
+    adminReady = true;
+  } catch (error) {
+    console.error("Failed to initialize Firebase Admin:", error.message);
+  }
 }
 
 let app = express();
-let port = 5000;
+let port = Number(process.env.PORT) || 5000;
 
 app.use(cors());
 app.use(express.json());
+app.use(function (err, req, res, next) {
+  if (err && err.type === "entity.parse.failed") {
+    return res.status(400).json({ error: "Invalid JSON request body." });
+  }
+  next(err);
+});
 app.use(function (req, res, next) {
   res.set("Cache-Control", "no-store");
   next();
@@ -44,7 +63,7 @@ async function checkLogin(req, res, next) {
     });
   }
   let header = req.headers.authorization || "";
-  let token = header.replace("Bearer ", "");
+  let token = header.startsWith("Bearer ") ? header.slice(7).trim() : "";
   if (!token) return res.status(401).json({ error: "Please log in." });
 
   try {
@@ -71,14 +90,18 @@ app.use("/api", checkLogin);
 
 // Create a session request
 app.post("/api/requests", simple(async function (req, res) {
-  let data = req.body;
+  let data = req.body || {};
+  let skillOffered = typeof data.skillOffered === "string" ? data.skillOffered.trim() : "";
+  let skillRequested = typeof data.skillRequested === "string" ? data.skillRequested.trim() : "";
+  let message = typeof data.message === "string" ? data.message.trim() : "";
+
   if (!data.senderId || data.senderId !== req.user.uid) {
     return res.status(403).json({ error: "Invalid sender." });
   }
   if (!data.receiverId || data.senderId === data.receiverId) {
     return res.status(400).json({ error: "Choose a different student." });
   }
-  if (!data.skillOffered || !data.skillRequested ||
+  if (!skillOffered || !skillRequested ||
       !data.preferredDate || !data.preferredTime || !data.mode) {
     return res.status(400).json({ error: "Please fill in all required fields." });
   }
@@ -102,10 +125,10 @@ app.post("/api/requests", simple(async function (req, res) {
   if (!/^\d{2}:\d{2}$/.test(data.preferredTime)) {
     return res.status(400).json({ error: "Preferred time is invalid." });
   }
-  if (String(data.skillOffered).length > 30 || String(data.skillRequested).length > 30) {
+  if (skillOffered.length > 30 || skillRequested.length > 30) {
     return res.status(400).json({ error: "Each skill must be 30 characters or fewer." });
   }
-  if (String(data.message || "").length > 500) {
+  if (message.length > 500) {
     return res.status(400).json({ error: "Message must be 500 characters or fewer." });
   }
 
@@ -129,7 +152,7 @@ app.post("/api/requests", simple(async function (req, res) {
     });
   }
   if (duplicate) {
-    return res.status(409).json({ error: "You already sent a request." });
+    return res.status(409).json({ error: "A pending request already exists with this student." });
   }
 
   let request = {
@@ -137,17 +160,21 @@ app.post("/api/requests", simple(async function (req, res) {
     senderName: senderDoc.data().name || "Student",
     receiverId: data.receiverId,
     receiverName: receiverDoc.data().name || "Student",
-    skillOffered: String(data.skillOffered).trim(),
-    skillRequested: String(data.skillRequested).trim(),
+    skillOffered: skillOffered,
+    skillRequested: skillRequested,
     preferredDate: data.preferredDate,
     preferredTime: data.preferredTime,
     mode: data.mode,
-    message: String(data.message || "").trim(),
+    message: message,
     status: "pending",
     timestamp: FieldValue.serverTimestamp()
   };
   let saved = await db.collection("requests").add(request);
-  res.status(201).json({ id: saved.id, ...request });
+  res.status(201).json({
+    id: saved.id,
+    ...request,
+    timestamp: new Date().toISOString()
+  });
 }));
 
 // Read requests
@@ -221,20 +248,71 @@ app.get("/api/users", simple(async function (req, res) {
   res.json(users);
 }));
 
+// Validate and normalize allowed profile fields
+function parseProfileFields(body, allowEmail) {
+  let allowed = ["name", "college", "bio", "skillsOffered", "skillsWanted"];
+  if (allowEmail) allowed.push("email");
+  for (let key of Object.keys(body || {})) {
+    if (!allowed.includes(key)) {
+      return { error: "One of those profile fields is not allowed." };
+    }
+  }
+
+  let updates = {};
+  if ("name" in body) {
+    if (typeof body.name !== "string" || body.name.trim().length === 0 || body.name.trim().length > 60) {
+      return { error: "Name is required and must be 60 characters or fewer." };
+    }
+    updates.name = body.name.trim();
+  }
+  if ("college" in body) {
+    if (typeof body.college !== "string" || body.college.trim().length > 100) {
+      return { error: "College must be text and 100 characters or fewer." };
+    }
+    updates.college = body.college.trim();
+  }
+  if ("bio" in body) {
+    if (typeof body.bio !== "string" || body.bio.trim().length > 300) {
+      return { error: "Bio must be text and 300 characters or fewer." };
+    }
+    updates.bio = body.bio.trim();
+  }
+  for (let key of ["skillsOffered", "skillsWanted"]) {
+    if (key in body) {
+      if (!Array.isArray(body[key]) || body[key].length > 12) {
+        return { error: "You can have up to 12 skills in each list." };
+      }
+      for (let item of body[key]) {
+        if (typeof item !== "string" || item.trim().length > 30) {
+          return { error: "Each skill must be 30 characters or fewer." };
+        }
+      }
+      updates[key] = body[key].map(function (item) { return item.trim(); }).filter(Boolean);
+    }
+  }
+  return { updates: updates };
+}
+
 // Create or restore one profile
 app.post("/api/users/:id", simple(async function (req, res) {
   if (req.params.id !== req.user.uid) {
     return res.status(403).json({ error: "You cannot create this profile." });
   }
 
+  let parsed = parseProfileFields(req.body || {}, true);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  if (!parsed.updates.name) {
+    return res.status(400).json({ error: "Name is required." });
+  }
+
   let ref = db.collection("users").doc(req.params.id);
   await ref.set({
-    name: String(req.body.name || "").trim(),
-    college: String(req.body.college || "").trim(),
-    bio: String(req.body.bio || "").trim(),
-    skillsOffered: Array.isArray(req.body.skillsOffered) ? req.body.skillsOffered : [],
-    skillsWanted: Array.isArray(req.body.skillsWanted) ? req.body.skillsWanted : [],
-    email: req.body.email || req.user.email || ""
+    name: parsed.updates.name,
+    college: parsed.updates.college || "",
+    bio: parsed.updates.bio || "",
+    skillsOffered: parsed.updates.skillsOffered || [],
+    skillsWanted: parsed.updates.skillsWanted || [],
+    email: req.user.email || String(req.body.email || "").trim()
   }, { merge: true });
 
   let doc = await ref.get();
@@ -246,43 +324,11 @@ app.put("/api/users/:id", simple(async function (req, res) {
   if (req.params.id !== req.user.uid) {
     return res.status(403).json({ error: "You cannot edit this profile." });
   }
-  let allowed = ["name", "college", "bio", "skillsOffered", "skillsWanted"];
-  for (let key of Object.keys(req.body)) {
-    if (!allowed.includes(key)) {
-      return res.status(400).json({ error: "One of those profile fields is not allowed." });
-    }
-  }
-  let updates = {};
-  if ("name" in req.body) {
-    if (typeof req.body.name !== "string" || req.body.name.length > 60) {
-      return res.status(400).json({ error: "Name must be text and 60 characters or fewer." });
-    }
-    updates.name = req.body.name.trim();
-  }
-  if ("college" in req.body) {
-    if (typeof req.body.college !== "string" || req.body.college.length > 100) {
-      return res.status(400).json({ error: "College must be text and 100 characters or fewer." });
-    }
-    updates.college = req.body.college.trim();
-  }
-  if ("bio" in req.body) {
-    if (typeof req.body.bio !== "string" || req.body.bio.length > 300) {
-      return res.status(400).json({ error: "Bio must be text and 300 characters or fewer." });
-    }
-    updates.bio = req.body.bio.trim();
-  }
-  for (let key of ["skillsOffered", "skillsWanted"]) {
-    if (key in req.body) {
-      if (!Array.isArray(req.body[key]) || req.body[key].length > 12) {
-        return res.status(400).json({ error: "You can have up to 12 skills in each list." });
-      }
-      for (let item of req.body[key]) {
-        if (typeof item !== "string" || item.length > 30) {
-          return res.status(400).json({ error: "Each skill must be 30 characters or fewer." });
-        }
-      }
-      updates[key] = req.body[key].map(function (item) { return item.trim(); }).filter(Boolean);
-    }
+  let parsed = parseProfileFields(req.body || {}, false);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  let updates = parsed.updates;
+  if (Object.keys(updates).length === 0) {
+    return res.status(400).json({ error: "No valid profile fields provided." });
   }
 
   let ref = db.collection("users").doc(req.params.id);
@@ -302,12 +348,18 @@ app.delete("/api/users/:id", simple(async function (req, res) {
   let sent = await requests.where("senderId", "==", req.params.id).get();
   let received = await requests.where("receiverId", "==", req.params.id).get();
 
-  let batch = db.batch();
-  sent.docs.concat(received.docs).forEach(function (doc) {
-    batch.delete(doc.ref);
+  let refsToDelete = sent.docs.concat(received.docs).map(function (doc) {
+    return doc.ref;
   });
-  batch.delete(db.collection("users").doc(req.params.id));
-  await batch.commit();
+  refsToDelete.push(db.collection("users").doc(req.params.id));
+
+  for (let i = 0; i < refsToDelete.length; i += 450) {
+    let batch = db.batch();
+    refsToDelete.slice(i, i + 450).forEach(function (docRef) {
+      batch.delete(docRef);
+    });
+    await batch.commit();
+  }
   await getAuth().deleteUser(req.params.id);
   res.json({ deleted: true });
 }));
